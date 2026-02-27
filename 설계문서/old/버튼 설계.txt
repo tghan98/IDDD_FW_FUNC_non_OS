@@ -1,0 +1,319 @@
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > STM32에 FreeRTOS를 사용 하는데, Drv의 Component에 Long Press와 Short Press 키 기능을 구하고 싶어      │
+│    Component는 가능하면 FreeRTOS 없이 구현 되고 FreeRTOS는 Input Task에서 적용 할 거야 코드를 제시해줘   │
+│    물론 C언어로 사용하고 HAL 드라이버를 사용 할 거야                                                     │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. STM32 HAL 드라이버 기반으로 FreeRTOS와 분리된 키 입력(Short/Long Press) 컴포넌트를 작성하고,
+   이를 FreeRTOS 태스크에서 사용하는 방법을 C 코드로 제시해 드리겠습니다.
+
+  이 설계는 재사용성과 이식성을 높이는 좋은 방법입니다.
+
+  핵심 설계
+
+   1. `hsButton` 컴포넌트 (RTOS 독립적)
+       * hsButton.h / hsButton.c 파일로 구성됩니다.
+       * 이 컴포넌트는 오직 HAL 드라이버(HAL_GetTick(), HAL_GPIO_ReadPin())에만 의존하며, FreeRTOS API를 직접
+         호출하지 않습니다.
+       * 주기적으로 호출되는 Update 함수를 통해 버튼의 상태(눌림, 뗌, 디바운싱, 롱프레스 감지)를 내부적으로
+         관리합니다.
+       * Short Press 또는 Long Press 이벤트가 발생하면 해당 이벤트를 반환합니다.
+
+   2. `InputTask` (FreeRTOS 태스크)
+       * 이 태스크는 주기적으로 hsButton 컴포넌트의 Update 함수를 호출합니다.
+       * Update 함수가 반환하는 이벤트를 감지하여 큐(Queue)에 전송하거나, 다른 태스크에 알리는 등의 실제
+         동작을 수행합니다.
+
+  ---
+
+  1. hsButton 컴포넌트 코드
+
+  먼저 프로젝트의 USER 또는 Component 폴더에 아래 두 파일을 생성하여 추가하세요. 예를 들어
+  FW/Watch/IDDD_FW_FUNC_Test_FreeRTOS_M_20250825/USER/L1_Drive/L1_01_Component/ 와 같은 경로가 적절해
+  보입니다.
+
+  `hsButton.h`
+
+    1 #ifndef __HS_BUTTON_H
+    2 #define __HS_BUTTON_H
+    3
+    4 #include "stm32u0xx_hal.h" // 사용하는 MCU에 맞게 헤더파일을 수정하세요. (예: stm32f4xx_hal.h)
+    5
+    6 // === 설정값 (필요에 따라 수정) ===
+    7 #define DEBOUNCE_TIME_MS      50  // 디바운싱 시간 (ms)
+    8 #define LONG_PRESS_TIME_MS    1000 // 롱 프레스 인식 시간 (ms)
+    9
+   10 // 버튼 이벤트 타입 정의
+   11 typedef enum
+   12 {
+   13     BTN_EVENT_NONE,
+   14     BTN_EVENT_SHORT_PRESS,
+   15     BTN_EVENT_LONG_PRESS,
+   16     BTN_EVENT_RELEASE, // 롱 프레스 후 떼는 시점을 감지하고 싶을 경우 사용
+   17 } BtnEvent_t;
+   18
+   19 // 내부 버튼 상태 (State Machine)
+   20 typedef enum
+   21 {
+   22     BTN_STATE_IDLE,
+   23     BTN_STATE_DEBOUNCING,
+   24     BTN_STATE_PRESSED,
+   25     BTN_STATE_LONG_PRESS_DETECTED,
+   26 } ButtonState_t;
+   27
+   28 // 버튼 객체 구조체
+   29 typedef struct
+   30 {
+   31     GPIO_TypeDef*   port;
+   32     uint16_t        pin;
+   33
+   34     ButtonState_t   state;
+   35     uint32_t        press_start_time;
+   36     uint32_t        debounce_start_time;
+   37
+   38     // 버튼이 Active Low (눌렀을 때 0) 인지 Active High (눌렀을 때 1) 인지 설정
+   39     GPIO_PinState   active_state;
+   40
+   41 } hsButton_t;
+   42
+   43
+   44 void hsButton_Init(hsButton_t* btn, GPIO_TypeDef* port, uint16_t pin, GPIO_PinState
+      active_state);
+   45 BtnEvent_t hsButton_Update(hsButton_t* btn);
+   46
+   47 #endif // __HS_BUTTON_H
+
+  `hsButton.c`
+
+    1 #include "hsButton.h"
+    2
+    3 /**
+    4  * @brief 버튼 객체를 초기화합니다.
+    5  * @param btn 초기화할 버튼 객체의 포인터
+    6  * @param port 버튼의 GPIO 포트
+    7  * @param pin 버튼의 GPIO 핀
+    8  * @param active_state 버튼이 눌렸을 때의 상태 (GPIO_PIN_RESET for Active-Low, GPIO_PIN_SET for
+      Active-High)
+    9  */
+   10 void hsButton_Init(hsButton_t* btn, GPIO_TypeDef* port, uint16_t pin, GPIO_PinState
+      active_state)
+   11 {
+   12     btn->port = port;
+   13     btn->pin = pin;
+   14     btn->state = BTN_STATE_IDLE;
+   15     btn->press_start_time = 0;
+   16     btn->debounce_start_time = 0;
+   17     btn->active_state = active_state;
+   18 }
+   19
+   20 /**
+   21  * @brief 버튼의 상태를 주기적으로 업데이트하고 이벤트를 반환합니다.
+   22  *        이 함수는 FreeRTOS 태스크 등에서 주기적으로 (예: 20ms 마다) 호출되어야 합니다.
+   23  * @param btn 업데이트할 버튼 객체의 포인터
+   24  * @return 발생한 버튼 이벤트 (BtnEvent_t)
+   25  */
+   26 BtnEvent_t hsButton_Update(hsButton_t* btn)
+   27 {
+   28     BtnEvent_t event = BTN_EVENT_NONE;
+   29     GPIO_PinState current_pin_state = HAL_GPIO_ReadPin(btn->port, btn->pin);
+   30
+   31     switch (btn->state)
+   32     {
+   33         case BTN_STATE_IDLE:
+   34             if (current_pin_state == btn->active_state)
+   35             {
+   36                 btn->state = BTN_STATE_DEBOUNCING;
+   37                 btn->debounce_start_time = HAL_GetTick();
+   38             }
+   39             break;
+   40
+   41         case BTN_STATE_DEBOUNCING:
+   42             if (HAL_GetTick() - btn->debounce_start_time >= DEBOUNCE_TIME_MS)
+   43             {
+   44                 if (current_pin_state == btn->active_state)
+   45                 {
+   46                     btn->state = BTN_STATE_PRESSED;
+   47                     btn->press_start_time = HAL_GetTick();
+   48                 }
+   49                 else
+   50                 {
+   51                     btn->state = BTN_STATE_IDLE;
+   52                 }
+   53             }
+   54             break;
+   55
+   56         case BTN_STATE_PRESSED:
+   57             if (current_pin_state != btn->active_state) // 버튼이 떼어졌다면
+   58             {
+   59                 btn->state = BTN_STATE_IDLE;
+   60                 event = BTN_EVENT_SHORT_PRESS;
+   61             }
+   62             else if (HAL_GetTick() - btn->press_start_time >= LONG_PRESS_TIME_MS)
+   63             {
+   64                 btn->state = BTN_STATE_LONG_PRESS_DETECTED;
+   65                 event = BTN_EVENT_LONG_PRESS;
+   66             }
+   67             break;
+   68
+   69         case BTN_STATE_LONG_PRESS_DETECTED:
+   70             if (current_pin_state != btn->active_state) // 버튼이 떼어졌다면
+   71             {
+   72                 btn->state = BTN_STATE_IDLE;
+   73                 event = BTN_EVENT_RELEASE;
+   74             }
+   75             break;
+   76
+   77         default:
+   78             btn->state = BTN_STATE_IDLE;
+   79             break;
+   80     }
+   81
+   82     return event;
+   83 }
+
+  ---
+
+  2. FreeRTOS 태스크에서 사용법
+
+  이제 위에서 만든 hsButton 컴포넌트를 사용하는 FreeRTOS 태스크를 작성합니다. User_Main.c 또는 별도의
+  InputTask.c 파일에 아래와 같이 적용할 수 있습니다.
+
+  사용 예시 (`User_Main.c` 또는 관련 태스크 파일)
+
+    1 #include "FreeRTOS.h"
+    2 #include "task.h"
+    3 #include "main.h" // GPIO 핀 정의가 여기에 있다고 가정
+    4 #include "hsButton.h" // 방금 만든 버튼 컴포넌트 헤더
+    5 #include <stdio.h> // printf 등 디버깅용
+    6
+    7 // 버튼 객체 선언
+    8 static hsButton_t user_button;
+    9
+   10 // Input Task 함수
+   11 void InputTask(void *argument)
+   12 {
+   13     // 1. 버튼 객체 초기화
+   14     // 예시: USER_BTN_GPIO_Port, USER_BTN_Pin, 눌렀을 때 LOW가 되는 Active-Low 방식
+   15     // CubeMX에서 설정한 GPIO 이름과 핀 번호를 사용하세요.
+   16     hsButton_Init(&user_button, USER_BTN_GPIO_Port, USER_BTN_Pin, GPIO_PIN_RESET);
+   17
+   18     printf("Input Task Started\r\n");
+   19
+   20     for(;;)
+   21     {
+   22         // 2. 버튼 상태 업데이트
+   23         BtnEvent_t event = hsButton_Update(&user_button);
+   24
+   25         // 3. 이벤트 처리
+   26         if (event != BTN_EVENT_NONE)
+   27         {
+   28             switch (event)
+   29             {
+   30                 case BTN_EVENT_SHORT_PRESS:
+   31                     printf("User Button: Short Press Detected!\r\n");
+   32                     // 여기에 Short Press 시 수행할 동작 추가
+   33                     // 예: HAL_GPIO_TogglePin(LED_GREEN_GPIO_Port, LED_GREEN_Pin);
+   34                     break;
+   35
+   36                 case BTN_EVENT_LONG_PRESS:
+   37                     printf("User Button: Long Press Detected!\r\n");
+   38                     // 여기에 Long Press 시 수행할 동작 추가
+   39                     // 예: 시스템 설정 모드 진입 등
+   40                     break;
+   41
+   42                 case BTN_EVENT_RELEASE:
+   43                     printf("User Button: Released after long press.\r\n");
+   44                     break;
+   45
+   46                 default:
+   47                     break;
+   48             }
+   49         }
+   50
+   51         // 4. 태스크 지연
+   52         // 20ms 주기로 폴링하여 CPU 사용량을 줄입니다.
+   53         vTaskDelay(pdMS_TO_TICKS(20));
+   54     }
+   55 }
+   56
+   57 // FreeRTOS 초기화 부분에서 태스크 생성
+   58 void User_Main_Init(void)
+   59 {
+   60     // ... 다른 초기화 코드 ...
+   61
+   62     xTaskCreate(InputTask, "InputTask", 128, NULL, tskIDLE_PRIORITY + 1, NULL);
+   63
+   64     // ...
+   65 }
+
+  적용 단계 요약
+
+   1. 파일 추가: hsButton.h와 hsButton.c 파일을 IAR 프로젝트에 추가하고, 컴파일되도록 설정합니다.
+   2. 헤더 포함: FreeRTOS 태스크를 관리하는 C 파일(예: User_Main.c) 상단에 #include "hsButton.h"를 추가합니다.
+   3. 태스크 작성: 위 예시처럼 InputTask 함수를 작성합니다.
+       * hsButton_Init() 함수를 호출하여 사용할 버튼의 GPIO 포트, 핀, 동작 방식(Active-Low/High)을 설정합니다.
+       * 무한 루프 안에서 hsButton_Update()를 주기적으로 호출합니다.
+       * hsButton_Update()가 반환하는 이벤트를 switch 문으로 처리하여 원하는 동작을 구현합니다.
+       * vTaskDelay()를 사용해 태스크를 적절히 지연시켜 다른 태스크가 실행될 시간을 확보합니다.
+   4. 태스크 생성: FreeRTOS 초기화 부분에서 xTaskCreate()를 호출하여 InputTask를 생성합니다.
+   5. 컴파일 및 실행: 펌웨어를 빌드하고 다운로드하여 실행 결과를 확인합니다.
+
+  이제 FreeRTOS의 스케줄러는 InputTask를 주기적으로 실행하고, InputTask는 hsButton 컴포넌트를 통해 하드웨어
+  버튼의 입력을 감지하여 Short/Long Press에 따른 동작을 깔끔하게 처리할 수 있습니다.
+
+╭───────────────────────────────────────────────╮
+│  > Input Task의 주기는 50msec로 하면 안될까?  │
+╰───────────────────────────────────────────────╯
+
+✦ 네, 좋은 질문입니다. InputTask의 주기를 50ms로 변경하는 것은 가능하지만, 현재 설정된 디바운싱
+  시간(DEBOUNCE_TIME_MS)과 관련하여 몇 가지 중요한 고려사항이 있습니다.
+
+  결론부터 말씀드리면, 권장하지 않습니다.
+
+  50ms 주기의 문제점
+
+   1. 디바운싱 로직의 불안정성: 현재 DEBOUNCE_TIME_MS가 50으로 설정되어 있습니다. 태스크의 실행 주기와 디바운싱
+       시간이 같으면, 타이밍이 조금만 어긋나도 디바운싱이 제대로 동작하지 않을 수 있습니다. 예를 들어, 태스크가
+       버튼의 상태를 확인하고 잠든 후 정확히 50ms 뒤에 깨어나야 하는데, 다른 높은 우선순위의 태스크 때문에 약간
+       늦게 깨어난다면 의도치 않은 동작을 유발할 수 있습니다.
+
+   2. 매우 짧은 클릭(Tap)을 놓칠 수 있음: 이것이 가장 큰 문제입니다. 사용자가 50ms보다 짧게 버튼을 눌렀다 떼는
+      경우, 태스크가 잠들어 있는 동안 그 모든 이벤트가 발생하고 끝나버립니다. 태스크가 깨어나서 버튼 상태를
+      확인할 때는 이미 버튼이 떼어진 상태(IDLE)이므로, 클릭 이벤트를 완전히 놓치게 됩니다.
+
+  권장 사항
+
+  버튼 입력 처리의 안정성과 반응성을 위해서는, 폴링 주기(태스크 주기)가 디바운싱 시간보다 최소 2~3배 이상
+  짧아야 합니다.
+
+   * 현재 설정 (좋은 예):
+       * 태스크 주기: 20ms
+       * 디바운싱 시간: 50ms
+       * 동작: 태스크는 50ms의 디바운싱 시간 동안 최소 2번(20ms, 40ms 시점) 버튼 상태를 확인할 기회를
+         갖습니다. 이로 인해 안정적인 디바운싱 처리가 가능하고, 20ms 이상의 클릭은 확실하게 감지할 수
+         있습니다.
+
+   * 제안하신 설정 (나쁜 예):
+       * 태스크 주기: 50ms
+       * 디바운싱 시간: 50ms
+       * 동작: 디바운싱 시간 동안 단 한 번 상태를 확인하게 되어 불안정하며, 50ms보다 짧은 클릭은 감지하지
+         못합니다.
+
+  해결책
+
+  만약 시스템의 다른 제약 조건 때문에 태스크 주기를 꼭 50ms로 설정해야 한다면, DEBOUNCE_TIME_MS 값을 더
+  길게, 예를 들어 70ms 나 100ms로 늘리는 것을 고려해야 합니다. 하지만 이는 버튼의 반응성을 떨어뜨리는 원인이
+   됩니다.
+
+  따라서 가장 좋은 방법은 현재 코드처럼 `InputTask`의 주기를 10ms ~ 25ms 사이로 유지하는 것입니다. 이 정도의
+   주기는 CPU에 거의 부담을 주지 않으면서도 사용자 입력을 안정적으로 처리할 수 있는 최적의 구간입니다.
+
+  만약 그럼에도 50ms로 변경하고 싶으시다면, User_Main.c의 InputTask에 있는 아래 코드를,
+
+   1 // 기존 코드
+   2 vTaskDelay(pdMS_TO_TICKS(20));
+
+  다음과 같이 수정하시면 됩니다. (단, 위에서 설명한 위험성을 감수해야 합니다.)
+
+   1 // 50ms로 변경 (권장하지 않음)
+   2 vTaskDelay(pdMS_TO_TICKS(50));

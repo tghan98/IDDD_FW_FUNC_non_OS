@@ -1,0 +1,1009 @@
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Analysis_App\Analysis_Interface │
+│    .c"                                                                                                      │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Analysis_App\Analysis_Interface │
+│    .h"                                                                                                      │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Analysis_App\Analysis_App.c"    │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Analysis_App\Analysis_App.h"    │
+│    링크한 코드는 RTOS 코드를 제거 하고 Non-OS 방식으로 동작하게 코딩 했어                                   │
+│    버그나 개선점이 있으면 코드를 제시 해주고 설명 해줘, 수정은 내가 직접 할게                               │
+│    해당 코드는 인터럽트에서 실행 되지 않을 거야                                                             │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 알겠습니다. 제공해주신 4개의 파일을 검토하고 버그나 개선점에 대한 의견과 코드 예시를 제시해 드리겠습니다.
+
+
+  먼저 파일들의 내용을 읽어보겠습니다.
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ✓  ReadManyFiles Will attempt to read and concatenate files using patterns:…                      │
+ │                                                                                                   │
+ │                                                                                                   │
+ │    ### ReadManyFiles Result (Target Dir:                                                          │
+ │    `D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick`)                              │
+ │                                                                                                   │
+ │    Successfully read and concatenated content from **4 file(s)**.                                 │
+ │                                                                                                   │
+ │    **Processed Files:**                                                                           │
+ │    - `USER/App/Analysis_App/Analysis_App.c`                                                       │
+ │    - `USER/App/Analysis_App/Analysis_App.h`                                                       │
+ │    - `USER/App/Analysis_App/Analysis_Interface.c`                                                 │
+ │    - `USER/App/Analysis_App/Analysis_Interface.h`                                                 │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────╯
+✦
+  코드 검토를 완료했습니다. RTOS에서 Non-OS 방식으로 전환하면서 state machine을 이용해 비동기 처리를 구현하신
+  점은 매우 좋은 접근 방식입니다. 몇 가지 개선점과 잠재적인 버그를 발견하여 아래와 같이 정리해 드립니다.
+
+
+  1. 가장 시급한 수정 사항: Analysis_Interface.c의 RTOS 의존성
+  Analysis_Interface.c 파일이 RTOS의 Queue API (xQueueSend, xQueueReceive 등)를 그대로 사용하고 있습니다.
+  Analysis_App.c에서 직접 구현하신 순환 큐 (Analysis_Cmd_Put, Analysis_Receive_Get)를 사용하도록 수정해야
+  합니다.
+
+  `Analysis_Interface.c` 수정 제안:
+
+
+  `c
+  /*
+    ****************************************
+    * @file           : Analysis_Interface.c
+    * @brief          :
+    ****************************************
+    */
+  / Includes ------------------------------------------------------------------/
+  #include "Analysis_Interface.h"
+  #include "Analysis_App.h" // App 레이어 함수 호출을 위해 포함
+
+  / Private variables ---------------------------------------------------------/
+  // RTOS 관련 변수들을 모두 제거합니다.
+  // QueueHandle_t g_analy_if_run_cmd_que_handle;
+  // QueueHandle_t g_analy_if_receive_cmd_que_handle;
+
+  / Function -------------------------------------------------------------------/
+
+  /**
+    * @brief  : Analysis 모듈 초기화
+    */
+  int32_t Analysis_Interface_Init(void)
+  {
+    // RTOS 태스크 생성 및 큐 핸들 가져오는 코드 대신
+    // App 초기화 함수를 직접 호출합니다.
+    return Analy_App_init();
+  }
+
+  /**
+    * @brief  : 단일 채널 스캔 실행 요청
+    */
+  int32_t Analysis_Single_Run(uint32_t dwOPT_CH, uint16_t wScanCnt, uint16_t wLED_ON_Time,
+                              uint16_t wADC_Trigger_Time, uint16_t wLED_Current)
+  {
+    AnalysisCmd_t Cmd;
+
+    Cmd.tCmdType = AnalysisCmd_Single_Run;
+
+    Cmd.payload.ResourcesData.dwOPT_CH = dwOPT_CH;
+    Cmd.payload.ResourcesData.wScanCnt = wScanCnt;
+    Cmd.payload.ResourcesData.wLED_ON_Time = wLED_ON_Time;
+    Cmd.payload.ResourcesData.wADC_Trigger_Time = wADC_Trigger_Time;
+    Cmd.payload.ResourcesData.wLED_Current = wLED_Current;
+
+    // xQueueSend 대신 직접 구현하신 Analysis_Cmd_Put 함수를 사용합니다.
+    return Analysis_Cmd_Put(&Cmd);
+  }
+
+  // ... Analysis_All_Run 함수도 동일하게 Analysis_Cmd_Put으로 수정 ...
+
+  /**
+    * @brief  : 스캔 완료 데이터 수신
+    */
+  int32_t Analysis_Receive_ScanData(uint32_t *p_dwOPT_Ch, uint32_t dwReadCnt,
+                                    uint32_t *p_dwReadMemBlock)
+  {
+    AnalysisCmd_t Cmd;
+    uint32_t dwCnt;
+
+    // xQueueReceive 대신 직접 구현하신 Analysis_Receive_Get 함수를 사용합니다.
+    if(Analysis_Receive_Get(&Cmd) != ANALYSIS_SUCCESS)
+    {
+      return ANALYSIS_QUE_EMPTY;
+    }
+
+    // 데이터 처리 로직은 그대로 유지
+    if(dwReadCnt >= ANALYSIS_SCAN_DATA_MAX) dwReadCnt = ANALYSIS_SCAN_DATA_MAX;
+
+    *p_dwOPT_Ch = Cmd.payload.ReceiveData.dwOPT_CH;
+
+    for(dwCnt = 0; dwCnt < dwReadCnt; dwCnt++)
+    {
+      p_dwReadMemBlock[dwCnt] = Cmd.payload.ReceiveData.dwScanDataBuf[dwCnt];
+    }
+
+    return ANALYSIS_SUCCESS;
+  }
+  `
+
+  ### 2. Analysis_App.c 개선 제안
+
+  #### 가. AnalySis_Single_Scan_Trf 함수의 상태 관리 개선
+
+
+  현재 AnalySis_Single_Scan_Trf 함수 내부에 static 변수로 스캔 상태(eScanState)를 관리하고 있습니다. 이
+  방식은 코드가 복잡해지면 상태 관리가 어려워지고, 다른 종류의 스캔(예: All_Run)이 추가될 때 재사용하기
+  어렵습니다. Analy_App_Task의 메인 상태(g_eAnalysisState)에서 직접 관리하는 것이 더 명확합니다.
+
+  수정 제안:
+
+
+   1. Analysis_App.h의 Analysis_App_State_t를 더 구체적으로 나눕니다.
+  `c
+      // Analysis_App.h
+      typedef enum
+      {
+        ANALY_STATE_INIT,
+        ANALY_STATE_CMD_WAIT,
+        ANALY_STATE_SINGLE_SCAN_START, // 시작 상태
+        ANALY_STATE_SINGLE_SCAN_WAIT,  // DMA 완료 대기 상태
+        // ... All_Scan 관련 상태 추가 가능
+        ANALY_STATE_MAX
+      } Analysis_App_State_t;
+      `
+
+
+   2. Analy_App_Task와 AnalySis_Single_Scan_Trf를 아래와 같이 수정합니다.
+  `c
+      // Analysis_App.c
+
+      // AnalySis_Single_Scan_Trf 함수는 두 부분으로 나눌 수 있습니다.
+      // 1. 스캔 시작 함수
+      static int32_t AnalySis_Single_Scan_Start(Analysis_RunCmd_ResourcesData_t *p_ResourcesData)
+      {
+          // ... ADC 및 TRF 설정, DMA 시작 코드 ...
+          // 기존 AnalySis_Single_Scan_Trf의 ANALY_SINGLE_SCAN_STATE_START 내용
+      }
+
+      // 2. 스캔 완료 확인 함수
+      static int32_t AnalySis_Single_Scan_CheckComplete(Analysis_RunCmd_ResourcesData_t *p_ResourcesData,
+                                                        Analysis_RunCmd_ReceiveData_t   *p_ReceiveData)
+      {
+          // ... IDDD_ADC_Manager_Check_DMA_Complete() 확인 및 결과 처리 ...
+          // 기존 AnalySis_Single_Scan_Trf의 ANALY_SINGLE_SCAN_STATE_END 내용
+      }
+
+      int32_t Analy_App_Task(void)
+      {
+        // ...
+        switch(g_eAnalysisState)
+        {
+          // ...
+          case ANALY_STATE_CMD_WAIT:
+            dwCheck = Analysis_Cmd_Get(&tRunCmd);
+            if(dwCheck == ANALYSIS_SUCCESS)
+            {
+              if(tRunCmd.tCmdType == AnalysisCmd_Single_Run)
+              {
+                tResourcesData = tRunCmd.payload.ResourcesData;
+                g_eAnalysisState = ANALY_STATE_SINGLE_SCAN_START; // 새 상태로 변경
+              }
+            }
+            break;
+
+          case ANALY_STATE_SINGLE_SCAN_START:
+            dwCheck = AnalySis_Single_Scan_Start(&tResourcesData);
+            if(dwCheck == ANALYSIS_SUCCESS)
+            {
+                g_eAnalysisState = ANALY_STATE_SINGLE_SCAN_WAIT; // 대기 상태로 변경
+            }
+            else
+            {
+                // 에러 처리
+                g_eAnalysisState = ANALY_STATE_CMD_WAIT;
+            }
+            break;
+
+          case ANALY_STATE_SINGLE_SCAN_WAIT:
+            dwCheck = AnalySis_Single_Scan_CheckComplete(&tResourcesData, &tReceiveData);
+            if(dwCheck == ANALYSIS_SUCCESS)
+            {
+              // 성공 시 결과 Put 및 상태 변경
+              tRunCmd.tCmdType = AnalysisReceiveCmd_Single_Complete;
+              tRunCmd.payload.ReceiveData = tReceiveData;
+              Analysis_Receive_Put(&tRunCmd);
+              g_eAnalysisState = ANALY_STATE_CMD_WAIT;
+            }
+            else if(dwCheck != ANALYSIS_BUSY)
+            {
+              // 에러 처리
+              g_eAnalysisState = ANALY_STATE_CMD_WAIT;
+            }
+            // ANALYSIS_BUSY 상태이면 다음 Task 주기에서 다시 체크
+            break;
+          // ...
+        }
+        return dwCheck;
+      }
+      `
+
+  나. 비활성화된 qsort 및 이상치 제거 로직
+  #if 0으로 비활성화된 Analysis_Single_Scan_Trf_Run 함수에는 qsort를 사용하여 스캔 데이터에서 이상치를
+  제거하는 로직이 포함되어 있었습니다. 현재 코드(AnalySis_Single_Scan_Trf)에서는 이 로직이 빠져있어 ADC의
+  원본 데이터를 그대로 반환하고 있습니다. 이는 의도된 동작일 수도 있지만, 만약 이상치 제거가 필요하다면 DMA
+  완료 후 데이터를 처리하는 부분에 해당 로직을 추가해야 합니다.
+
+
+  `qsort` 로직 추가 제안 (`AnalySis_Single_Scan_CheckComplete` 내부에):
+
+
+  `c
+  // ... DMA 완료 후 ...
+  IDDD_TRF_PWM_Stop();
+  // ...
+
+  // qsort를 사용하여 데이터 정렬
+  qsort(g_analysis_scan_data_buf,
+        (p_ResourcesData->wScanCnt + ANALYSIS_OVER_SCAN_CNT),
+        sizeof(uint32_t),
+        compare);
+
+  // 예시: 정렬된 데이터에서 상위/하위 일부를 제외하고 복사
+  // (기존 코드의 p_dwData = &g_analysis_scan_data_buf[3]; 와 유사한 로직)
+  p_ReceiveData->dwOPT_CH = p_ResourcesData->dwOPT_CH;
+  p_ReceiveData->dwDataCnt = p_ResourcesData->wScanCnt; // 실제 유효 데이터 개수
+  for(dwCnt = 0; dwCnt < p_ReceiveData->dwDataCnt ; dwCnt++)
+  {
+    // 이상치를 제외한 데이터만 복사 (예: 3개 제외)
+    p_ReceiveData->dwScanDataBuf[dwCnt] = g_analysis_scan_data_buf[dwCnt + 3];
+  }
+
+  eScanState = ANALY_SINGLE_SCAN_STATE_START;
+  dwCheck = ANALYSIS_SUCCESS;
+  `
+
+  #### 다. 미구현된 Analysis_All_Run 기능
+
+
+  Analysis_Interface에는 Analysis_All_Run 함수가 있지만, Analy_App_Task의 state machine에는 이를 처리하는
+  로직이 없습니다. AnalysisCmd_All_Run 커맨드를 받았을 때의 동작을 구현해야 합니다. 각 채널을 순차적으로
+  스캔하는 로직을 state machine에 추가할 수 있습니다.
+
+  #### 라. 코드 명확성 (memset 사용)
+
+  버퍼를 0으로 초기화할 때 for 루프 대신 memset을 사용하면 코드가 더 간결해지고 의도가 명확해집니다.
+
+
+  수정 제안:
+  `c
+  // #include <string.h> // 파일 상단에 추가
+
+  // for 루프 대신
+  memset(g_analysis_scan_data_buf, 0, sizeof(g_analysis_scan_data_buf));
+  `
+
+  ### 요약
+
+
+   1. `Analysis_Interface.c`의 RTOS 코드를 Analysis_App.c의 큐 함수로 반드시 교체해야 합니다.
+  이 제안들이 코드의 안정성과 유지보수성을 높이는 데 도움이 되기를 바랍니다.
+
+
+
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Analysis_App\Analysis_Interface │
+│    .c"                                                                                                      │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Analysis_App\Analysis_Interface │
+│    .h"                                                                                                      │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Analysis_App\Analysis_App.c"    │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Analysis_App\Analysis_App.h"    │
+│    제시한 대로 코드를 수정 해서 파일을 내용을 확인해서                                                      │
+│    버그나 개선점이 있으면 코드를 제시 해주고 설명 해줘, 수정은 내가 직접 할게                               │
+│    해당 코드는 인터럽트에서 실행 되지 않을 거야                                                             │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. 수정된 코드를 다시 검토하고 추가적인 개선점을 제안해 드리겠습니다.
+
+
+  먼저 업데이트된 파일들의 내용을 확인하겠습니다.
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ✓  ReadManyFiles Will attempt to read and concatenate files using patterns:…                      │
+ │                                                                                                   │
+ │                                                                                                   │
+ │    ### ReadManyFiles Result (Target Dir:                                                          │
+ │    `D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick`)                              │
+ │                                                                                                   │
+ │    Successfully read and concatenated content from **4 file(s)**.                                 │
+ │                                                                                                   │
+ │    **Processed Files:**                                                                           │
+ │    - `USER/App/Analysis_App/Analysis_App.c`                                                       │
+ │    - `USER/App/Analysis_App/Analysis_App.h`                                                       │
+ │    - `USER/App/Analysis_App/Analysis_Interface.c`                                                 │
+ │    - `USER/App/Analysis_App/Analysis_Interface.h`                                                 │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────╯
+✦
+  수정된 코드 잘 확인했습니다. 제안해 드린 내용(RTOS API 제거, state machine 세분화, memset 사용, qsort
+  적용)이 잘 반영되었습니다. 코드 구조가 훨씬 명확해지고 Non-OS 환경에 더 적합하게 개선되었습니다.
+
+
+  한 가지 잠재적인 버그와 추가 개선점을 발견하여 알려드립니다.
+
+  ### 1. AnalySis_Single_Scan_CheckComplete 함수의 버그
+
+
+  현재 AnalySis_Single_Scan_CheckComplete 함수는 DMA 완료 여부와 관계없이 항상 ANALYSIS_BUSY를 반환하고
+  있습니다. 이 때문에 Analy_App_Task의 ANALY_STATE_SINGLE_SCAN_WAIT 상태에서 영원히 머무르게 되어 스캔 완료
+  처리가 이루어지지 않습니다.
+
+
+  DMA가 완료되었을 때 ANALYSIS_SUCCESS를, 에러 발생 시 해당 에러 코드를, 진행 중일 때 ANALYSIS_BUSY를
+  반환하도록 수정해야 합니다.
+
+  `Analysis_App.c` 수정 제안:
+
+
+  `c
+  static int32_t AnalySis_Single_Scan_CheckComplete(Analysis_RunCmd_ResourcesData_t *p_ResourcesData,
+                                                    Analysis_RunCmd_ReceiveData_t   *p_ReceiveData)
+  {
+    int32_t dwCheck = ANALYSIS_BUSY; // 기본 상태를 BUSY로 설정
+    uint32_t dwCnt;
+
+    // IDDD_ADC_Manager_Check_DMA_Complete()의 반환값을 dwCheck에 저장
+    dwCheck = IDDD_ADC_Manager_Check_DMA_Complete();
+
+    if(dwCheck == ADC_MAN_SUCCESS) // DMA 성공 시
+    {
+      IDDD_TRF_PWM_Stop();
+      IDDD_LED_Channel_Select(OPT_LED_CH_OFF);
+      IDDD_PD_ADC_Channel_Select(OPT_PD_ADC_CH_REG);
+
+      p_ReceiveData->dwOPT_CH = p_ResourcesData->dwOPT_CH;
+      p_ReceiveData->dwDataCnt = p_ResourcesData->wScanCnt;
+
+      qsort(g_analysis_scan_data_buf, (p_ResourcesData->wScanCnt + ANALYSIS_OVER_SCAN_CNT),
+            sizeof(uint32_t), compare);
+
+      for(dwCnt = 0; dwCnt < p_ReceiveData->dwDataCnt ; dwCnt++)
+      {
+        p_ReceiveData->dwScanDataBuf[dwCnt] = g_analysis_scan_data_buf[dwCnt + 3];
+      }
+
+      // 성공했으므로 ANALYSIS_SUCCESS를 반환해야 합니다.
+      return ANALYSIS_SUCCESS;
+    }
+    else if (dwCheck == ADC_MAN_NOT_READY) // 아직 진행 중일 경우
+    {
+      // ANALYSIS_BUSY를 반환하여 대기 상태를 유지합니다.
+      return ANALYSIS_BUSY;
+    }
+    else // 그 외의 경우 (에러 발생)
+    {
+      // ADC 매니저가 반환한 에러 코드를 그대로 반환합니다.
+      return dwCheck;
+    }
+  }
+  `
+
+  ### 2. qsort 이상치 제거 로직의 안전성 강화
+
+
+  현재 qsort를 이용해 최소값 3개를 버리는 로직은 ANALYSIS_OVER_SCAN_CNT가 6이고, 버리는 값이 3개로 고정되어
+  있습니다. 만약 ANALYSIS_OVER_SCAN_CNT 값이 3보다 작아지면 버퍼의 범위를 벗어나 접근하게 될 위험이
+  있습니다.
+
+
+  ANALYSIS_OVER_SCAN_CNT 값에 따라 동적으로 처리하거나, 최소한의 안전장치를 마련하는 것이 좋습니다.
+
+  개선 제안 1: 전처리기 단에서 확인
+
+
+  `c
+  // Analysis_App.c 상단
+  #define ANALYSIS_OVER_SCAN_CNT          6
+  #define ANALYSIS_TRASH_DATA_CNT         3 // 버리는 데이터 개수 정의
+
+  #if ANALYSIS_OVER_SCAN_CNT <= ANALYSIS_TRASH_DATA_CNT
+  #error "ANALYSIS_OVER_SCAN_CNT must be greater than ANALYSIS_TRASH_DATA_CNT"
+  #endif
+
+  // ...
+
+  // AnalySis_Single_Scan_CheckComplete 함수 내부
+  for(dwCnt = 0; dwCnt < p_ReceiveData->dwDataCnt ; dwCnt++)
+  {
+    p_ReceiveData->dwScanDataBuf[dwCnt] = g_analysis_scan_data_buf[dwCnt + ANALYSIS_TRASH_DATA_CNT];
+  }
+  `
+
+  개선 제안 2: 상위/하위 값 모두 제거
+
+
+  일반적으로 노이즈는 최소값뿐만 아니라 최대값 영역에서도 발생할 수 있습니다. qsort를 한 김에 양쪽 끝의
+  데이터를 함께 제거하면 더 안정적인 평균값을 얻는 데 도움이 될 수 있습니다. 예를 들어,
+  ANALYSIS_OVER_SCAN_CNT가 6일 때, 최소값 3개와 최대값 3개를 버리고 중간값들을 사용하는 방식입니다.
+
+
+  `c
+  // AnalySis_Single_Scan_CheckComplete 함수 내부
+  // ... qsort 이후 ...
+
+  #define ANALYSIS_TRASH_HEAD_CNT 3 // 앞에서 버릴 개수
+  #define ANALYSIS_TRASH_TAIL_CNT 3 // 뒤에서 버릴 개수
+
+  // ...
+  p_ReceiveData->dwDataCnt = p_ResourcesData->wScanCnt;
+  for(dwCnt = 0; dwCnt < p_ReceiveData->dwDataCnt ; dwCnt++)
+  {
+    // 중간 영역의 데이터만 복사
+    p_ReceiveData->dwScanDataBuf[dwCnt] = g_analysis_scan_data_buf[dwCnt + ANALYSIS_TRASH_HEAD_CNT];
+  }
+  `
+  (이 경우, IDDD_ADC_Manager_Start_DMA에 요청하는 전체 스캔 카운트가 wScanCnt + ANALYSIS_TRASH_HEAD_CNT +
+  ANALYSIS_TRASH_TAIL_CNT가 되도록 조정이 필요할 수 있습니다.)
+
+  ### 요약
+
+
+   1. (필수 수정) AnalySis_Single_Scan_CheckComplete 함수가 항상 ANALYSIS_BUSY를 반환하는 버그를 수정해야
+      합니다.
+  위의 1번 항목은 기능 동작에 치명적인 버그이므로 반드시 수정이 필요합니다. 2번 항목은 코드의 안정성을
+  높이기 위한 개선 제안입니다.
+
+
+  수고하셨습니다! 코드가 점점 좋아지고 있습니다.
+
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Analysis_App\Analysis_Interface │
+│    .c"                                                                                                      │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Analysis_App\Analysis_Interface │
+│    .h"                                                                                                      │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Analysis_App\Analysis_App.c"    │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Analysis_App\Analysis_App.h"    │
+│    마지막이야 제시한 대로 코드를 수정 해서 파일을 내용을 확인해서                                           │
+│    버그나 개선점이 있으면 코드를 제시 해주고 설명 해줘, 수정은 내가 직접 할게                               │
+│    해당 코드는 인터럽트에서 실행 되지 않을 거야                                                             │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 알겠습니다. 마지막 검토라고 하시니, 수정된 코드를 꼼꼼히 살펴보고 최종 의견을 드리겠습니다.
+
+
+  파일 내용을 다시 확인하겠습니다.
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ✓  ReadManyFiles Will attempt to read and concatenate files using patterns:…                      │
+ │                                                                                                   │
+ │                                                                                                   │
+ │    ### ReadManyFiles Result (Target Dir:                                                          │
+ │    `D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick`)                              │
+ │                                                                                                   │
+ │    Successfully read and concatenated content from **4 file(s)**.                                 │
+ │                                                                                                   │
+ │    **Processed Files:**                                                                           │
+ │    - `USER/App/Analysis_App/Analysis_App.c`                                                       │
+ │    - `USER/App/Analysis_App/Analysis_App.h`                                                       │
+ │    - `USER/App/Analysis_App/Analysis_Interface.c`                                                 │
+ │    - `USER/App/Analysis_App/Analysis_Interface.h`                                                 │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────╯
+✦
+  최종 수정된 코드까지 모두 확인했습니다. 이제 코드가 매우 안정적으로 보입니다.
+
+
+   - `AnalySis_Single_Scan_CheckComplete` 함수의 반환 값 로직이 수정되어, 이전에 지적했던 치명적인 버그가
+     해결되었습니다. 이제 state machine이 정상적으로 동작할 것입니다.
+  마지막으로, 앞으로의 코드 확장성을 위해 몇 가지 간단한 제안을 드리며 검토를 마무리하겠습니다.
+
+  ### 최종 제안 (향후 개선 방향)
+
+
+  1. Analysis_All_Run 기능 구현
+  구현 아이디어:
+
+
+   1. Analy_App_Task의 tResourcesData와 같은 static 변수에 현재 진행 중인 채널 번호를 저장할 변수(예: static
+      uint32_t s_dwCurrentAllScanCh)를 추가합니다.
+  2. 순환 큐(Circular Queue) 관리의 안정성
+  현재 순환 큐 구현은 dwQueCnt 변수를 사용하여 큐가 비어있는지 또는 가득 찼는지를 판단합니다. 이 방식은
+  Put과 Get 함수가 단일 스레드(main loop)에서만 호출되므로 현재로서는 문제가 없습니다.
+
+
+  다만, 만약 미래에 인터럽트 서비스 루틴(ISR)에서 큐에 데이터를 넣는 등의 변경이 생긴다면, dwQueCnt++와 같은
+   연산은 원자적(atomic)이지 않으므로 데이터 경쟁(race condition)이 발생할 수 있습니다. 그럴 경우에는 head와
+   tail 인덱스를 비교하는 방식으로 큐 상태를 판단하거나, 임계 구역(critical section)을 설정하여 변수 접근을
+  보호해야 합니다.
+
+
+  지금 당장 수정할 필요는 없지만, 향후 기능 확장 시 고려해볼 만한 사항입니다.
+
+  ---
+
+  ### 결론
+
+
+  현재 코드는 `Single_Run` 기능에 대해 매우 잘 작성되었으며, 발견되었던 버그들도 모두 해결되었습니다. Non-OS
+   환경의 비동기 처리를 state machine으로 훌륭하게 구현하셨습니다.
+
+
+  이것으로 코드 검토를 마치겠습니다. 성공적인 프로젝트 진행을 응원합니다
+  
+  
+  
+  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Sequence_App\SequenceManager_In │
+│    terface.c"                                                                                               │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Sequence_App\SequenceManager_In │
+│    terface.h"                                                                                               │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Sequence_App\SequenceManager_Ap │
+│    p.c"                                                                                                     │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Sequence_App\SequenceManager_Ap │
+│    p.h"                                                                                                     │
+│    해당 코드를 확인 해줘.                                                                                   │
+│    RTOS를 삭제하고 non OS로 수정 했는데 코드를 확인 하고 버그나 개선점이 있으면 코드를 제시하고 설명 해.    │
+│    수정은 내가 직접 하겠다.                                                                                 │
+│    큐 함수는 인터럽트에서 실행 되지 않는다.                                                                 │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. 새로운 시퀀스 관리자 코드(Sequence Manager)를 검토하고, RTOS에서 Non-OS로 변경된 부분에
+  중점을 두어 버그와 개선점을 찾아 제안해 드리겠습니다.
+
+
+  먼저 파일 내용을 확인하겠습니다.
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ✓  ReadManyFiles Will attempt to read and concatenate files using patterns:…                      │
+ │                                                                                                   │
+ │                                                                                                   │
+ │    ### ReadManyFiles Result (Target Dir:                                                          │
+ │    `D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick`)                              │
+ │                                                                                                   │
+ │    Successfully read and concatenated content from **4 file(s)**.                                 │
+ │                                                                                                   │
+ │    **Processed Files:**                                                                           │
+ │    - `USER/App/Sequence_App/SequenceManager_App.c`                                                │
+ │    - `USER/App/Sequence_App/SequenceManager_App.h`                                                │
+ │    - `USER/App/Sequence_App/SequenceManager_Interface.c`                                          │
+ │    - `USER/App/Sequence_App/SequenceManager_Interface.h`                                          │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────╯
+✦
+  코드 검토를 완료했습니다. SequenceManager는 장비의 전체 동작 흐름을 관리하는 핵심적인 부분이네요. RTOS에서
+  Non-OS로 전환하면서 ProcessCommand와 ProcessTimeout을 중심으로 state machine을 잘 구현하셨습니다.
+
+
+  몇 가지 잠재적인 문제점과 코드 개선을 위한 제안 사항을 아래에 정리했습니다.
+
+  ### 1. ProcessTimeout 함수의 논리적 문제
+
+
+  ProcessTimeout 함수는 Sq_Manager_Task에서 커맨드 큐가 비어있을 때만 호출됩니다. 이는 두 가지 문제를 야기할
+   수 있습니다.
+
+
+   1. 타임아웃 지연: 만약 다른 커맨드들이 계속해서 큐에 들어온다면, ProcessTimeout 함수가 제때 호출되지 않아
+      타임아웃 처리가 의도한 시간보다 훨씬 늦어질 수 있습니다. 예를 들어, INCUBATING 상태에서 3분 타임아웃이
+      설정되었더라도, 다른 이벤트 커맨드가 계속 들어오면 3분이 지나도 ANALYZING 상태로 넘어가지 못할 수
+      있습니다.
+  수정 제안:
+
+  Sq_Manager_Task가 호출될 때마다 커맨드 처리와 타임아웃 처리가 모두 수행되도록 구조를 변경해야 합니다.
+
+
+  `c
+  // SequenceManager_App.c
+
+  void Sq_Manager_Task(void)
+  {
+    SqManCmd_t received_cmd;
+    int32_t dwCheck = 0;
+
+    // 1. 타임아웃 처리를 항상 먼저 수행합니다.
+    ProcessTimeout();
+
+    // 2. 큐에 커맨드가 있는지 확인하고 처리합니다.
+    dwCheck = Sequence_Cmd_Get(&received_cmd);
+    if(dwCheck == SQ_APP_SUCCESS)
+    {
+      ProcessCommand(&received_cmd);
+    }
+    // 큐가 비어있어도 아무것도 하지 않습니다.
+  }
+
+  static void ProcessTimeout(void)
+  {
+    static uint32_t dwLast_Run_Tick = 0;
+
+    // 최초 실행 시 dwLast_Run_Tick을 현재 시간으로 초기화
+    if (dwLast_Run_Tick == 0)
+    {
+        dwLast_Run_Tick = HAL_GetTick();
+    }
+
+    uint32_t current_tick = HAL_GetTick();
+    uint32_t elapsed_ms = current_tick - dwLast_Run_Tick;
+
+    // 매번 Task가 호출될 때마다 dwLast_Run_Tick을 갱신해야 정확한 시간 측정이 가능합니다.
+    dwLast_Run_Tick = current_tick;
+
+    if(current_timeout_ms > 0)
+    {
+      g_state_timer_ms += elapsed_ms;
+
+      if(g_state_timer_ms >= current_timeout_ms)
+      {
+        // ... 기존 타임아웃 처리 로직 ...
+      }
+    }
+  }
+  `
+
+  ### 2. ANALYZING 상태의 구현 부재
+
+
+  SQ_STATE_ANALYZING 상태로 진입하면, Analysis_Interface를 통해 실제 분석을 시작하고, 분석이 완료되면
+  SEQ_CMD_EVENT_ANALYSIS_END 이벤트를 받아야 합니다. 하지만 현재 코드에는 ANALYZING 상태에서 분석을
+  시작하거나 진행 상태를 확인하는 로직이 없습니다.
+
+
+  개선 제안:
+
+  ANALYZING 상태에 진입했을 때 분석을 시작하고, Sq_Manager_Task에서 주기적으로 분석 완료 여부를 확인하는
+  로직이 필요합니다.
+
+
+  `c
+  // SequenceManager_App.c
+
+  // ... 다른 App의 인터페이스 포함
+  #include "Analysis_Interface.h"
+
+  // ...
+
+  static int32_t ChangeState(SequenceState_t new_state, const SqManCmd_t *p_cmd)
+  {
+      // ...
+      switch(new_state)
+      {
+          // ...
+          case SQ_STATE_ANALYZING:
+              SystemData_Write(IDDD_DBA_REG_ADDRESS_RAM_SQ_STA, staSQ_ANALYZING);
+              SqCurrentTimeOutCal(SQ_ANALY_TIMEOUT_MIN);
+
+              // 여기에 분석 시작 명령을 추가해야 합니다.
+              // 예시: 모든 채널을 순차적으로 분석 시작
+              // Analysis_All_Run(SCAN_COUNT, LED_TIME, ...);
+              // 또는 특정 채널 하나만 시작
+              Analysis_Single_Run(OPT_CH_F_A, 10, 100, 120, 50);
+
+              break;
+          // ...
+      }
+      return 0;
+  }
+
+
+  void Sq_Manager_Task(void)
+  {
+      // ... 기존 로직 ...
+
+      // 3. 현재 상태에 따른 주기적인 작업 처리
+      //    (타임아웃 처리, 커맨드 처리 이후에 실행)
+      switch(g_current_state)
+      {
+          case SQ_STATE_ANALYZING:
+          {
+              uint32_t opt_ch, read_cnt = ANALYSIS_SCAN_DATA_MAX;
+              uint32_t scan_data[ANALYSIS_SCAN_DATA_MAX];
+
+              // Analysis App으로부터 결과 데이터가 있는지 확인
+              if (Analysis_Receive_ScanData(&opt_ch, read_cnt, scan_data) == ANALYSIS_SUCCESS)
+              {
+                  // 결과 데이터를 처리하고, 모든 분석이 끝났는지 확인
+                  // ... 데이터 처리 로직 ...
+
+                  // 모든 분석이 끝났다면 상태 변경 커맨드를 스스로에게 보냄
+                  uint32_t result_data[4] = {RES_STATE_POS, RES_STATE_NEG, RES_STATE_POS, 0};
+                  SequenceManager_SendCmd(SEQ_CMD_EVENT_ANALYSIS_END, result_data);
+              }
+              break;
+          }
+          default:
+              break;
+      }
+  }
+  `
+
+
+  3. SequenceManager_SendCmd 함수의 NULL 포인터 문제
+  SequenceManager_SendCmd 함수에서 p_dwData가 NULL일 때 에러를 반환하지만, ProcessTimeout 함수에서는
+  SequenceManager_SendCmd(SEQ_CMD_EVENT_INCUBATION_END, NULL); 처럼 NULL을 인자로 호출하고 있습니다. 이 경우
+   커맨드 전송이 실패하게 됩니다.
+
+
+  p_dwData가 NULL일 수 있는 START, ABORT, INCUBATION_END 같은 커맨드를 처리할 수 있도록 함수를 수정해야
+  합니다.
+
+  `SequenceManager_Interface.c` 수정 제안:
+
+
+  `c
+  int32_t SequenceManager_SendCmd(SequenceCmdType_t cmdtype, uint32_t *p_dwData)
+  {
+    int32_t dwCnt;
+    SqManCmd_t tSendData;
+
+    tSendData.cmdType = cmdtype;
+
+    // p_dwData가 NULL이 아닐 때만 데이터를 복사하도록 수정
+    if(p_dwData != NULL)
+    {
+      for(dwCnt = 0; dwCnt < 4; dwCnt++)
+      {
+        tSendData.payload.ParamData.dwData[dwCnt] = p_dwData[dwCnt];
+      }
+    }
+    else // NULL일 경우, payload를 0으로 초기화
+    {
+      for(dwCnt = 0; dwCnt < 4; dwCnt++)
+      {
+        tSendData.payload.ParamData.dwData[dwCnt] = 0;
+      }
+    }
+
+    return Sequence_Cmd_Put(&tSendData);
+  }
+  `
+
+  ### 요약
+
+
+   1. (가장 중요) Sq_Manager_Task의 구조를 변경하여 타임아웃 처리가 커맨드 수신 여부와 관계없이 항상 실행되도록
+       해야 합니다.
+  위의 제안들을 반영하면 SequenceManager가 훨씬 더 안정적이고 예측 가능하게 동작할 것입니다. 특히 1번 항목은
+   시스템의 정확한 시간 기반 동작을 위해 반드시 수정이 필요합니다.
+
+╭───────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > ProcessTimeout()는 50 msec 이상 일 때만 if(current_timeout_ms > 0) 이하 코드를 실행 하고 싶어  │
+╰───────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. ProcessTimeout() 함수의 동작에 대한 요구사항을 명확히 이해했습니다.
+
+
+  이전 제안에서 제가 ProcessTimeout 내부의 50ms 체크 로직을 제거했던 것은 실수였습니다. "커맨드 큐가
+  비어있을 때만 `ProcessTimeout`을 호출하는" 기존 구조의 문제를 해결하는 데 집중하다 보니, 내부의 50ms 폴링
+  로직까지 함께 제거해 버렸네요. 지적해 주셔서 감사합니다.
+
+
+  요구사항을 반영하여, `Sq_Manager_Task`가 호출될 때마다 `ProcessTimeout`을 실행하되, `ProcessTimeout` 함수
+  내부에서는 50ms가 경과했을 때만 타임아웃 계산을 수행하도록 코드를 다시 제안해 드리겠습니다.
+
+
+  아래 코드는 이전에 제안했던 다른 개선점들(ANALYZING 상태 구현, SendCmd NULL 처리)은 그대로 유지하면서
+  ProcessTimeout 관련 로직만 수정한 것입니다.
+
+  ### SequenceManager_App.c 수정 제안
+
+
+  `c
+  // ... 다른 함수들은 이전 제안과 동일하게 유지 ...
+
+  void Sq_Manager_Task(void)
+  {
+    SqManCmd_t received_cmd;
+    int32_t dwCheck;
+
+    // 1. 타임아웃 처리를 항상 먼저 수행합니다.
+    ProcessTimeout();
+
+    // 2. 큐에 커맨드가 있는지 확인하고 처리합니다.
+    dwCheck = Sequence_Cmd_Get(&received_cmd);
+    if(dwCheck == SQ_APP_SUCCESS)
+    {
+      ProcessCommand(&received_cmd);
+    }
+
+    // 3. 현재 상태에 따른 주기적인 작업 처리 (예: 분석 완료 확인)
+    switch(g_current_state)
+    {
+      case SQ_STATE_ANALYZING:
+      {
+        // 여기에 이전에 제안했던 Analysis App의 결과 확인 로직을 추가합니다.
+        // 예: if (Analysis_Receive_ScanData(...) == ANALYSIS_SUCCESS) { ... }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  static void ProcessTimeout(void)
+  {
+    static uint32_t dwLast_Run_Tick = 0;
+    uint32_t current_tick = HAL_GetTick();
+
+    // dwLast_Run_Tick이 초기화되지 않았다면 (최초 실행 시) 현재 시간으로 설정
+    if (dwLast_Run_Tick == 0) {
+        dwLast_Run_Tick = current_tick;
+    }
+
+    // 경과 시간 계산 (uint32_t의 overflow를 자연스럽게 처리)
+    uint32_t elapsed_ms = current_tick - dwLast_Run_Tick;
+
+    // 50msec가 경과하지 않았으면 아무것도 하지 않고 반환
+    if (elapsed_ms < 50)
+    {
+      return;
+    }
+
+    // 50msec 이상 경과했으므로, 마지막 실행 시간을 현재 시간으로 갱신
+    dwLast_Run_Tick = current_tick;
+
+    // 타임아웃 설정 시간이 있는 경우에만 타이머를 동작시킴
+    if (current_timeout_ms > 0)
+    {
+      // 실제 경과 시간(elapsed_ms)만큼 상태 유지 타이머에 더해줌
+      g_state_timer_ms += elapsed_ms;
+
+      if (g_state_timer_ms >= current_timeout_ms)
+      {
+        // 기존과 동일한 타임아웃 처리 로직
+        switch(g_current_state)
+        {
+        case SQ_STATE_INCUBATING:
+          SequenceManager_SendCmd(SEQ_CMD_EVENT_INCUBATION_END, NULL);
+          break;
+
+        case SQ_STATE_SHOWING_RESULT:
+          SequenceManager_SendCmd(SEQ_CMD_ABORT_SEQUENCE, NULL);
+          break;
+
+        default:
+          SequenceManager_SendCmd(SEQ_CMD_ABORT_SEQUENCE, NULL);
+          break;
+        }
+      }
+    }
+  }
+  `
+
+  ### 요약
+
+   - Sq_Manager_Task는 매번 루프에서 ProcessTimeout을 호출하여 시간 기반 이벤트 처리가 지연되지 않도록 합니다.
+  이 수정안이 원하시는 방향에 부합할 것입니다. 이전에 제안 드렸던 나머지 두 가지 항목(ANALYZING 상태 구현,
+  SendCmd NULL 처리)도 함께 적용하시는 것을 잊지 마세요.
+
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Sequence_App\SequenceManager_In │
+│    terface.c"                                                                                               │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Sequence_App\SequenceManager_In │
+│    terface.h"                                                                                               │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Sequence_App\SequenceManager_Ap │
+│    p.c"                                                                                                     │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Sequence_App\SequenceManager_Ap │
+│    p.h"                                                                                                     │
+│    제시한 대로 코드를 수정 했음. 파일 내용을 검토 해줘                                                      │
+│    버그나 개선점이 있으면 코드를 제시하고 설명 해. 수정은 내가 직접 하겠다.                                 │
+│    큐 함수는 인터럽트에서 실행 되지 않는다.                                                                 │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. 수정된 최종 코드를 검토하고 마지막으로 의견을 드리겠습니다.
+
+
+  파일 내용을 확인하겠습니다.
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ✓  ReadManyFiles Will attempt to read and concatenate files using patterns:…                      │
+ │                                                                                                   │
+ │                                                                                                   │
+ │    ### ReadManyFiles Result (Target Dir:                                                          │
+ │    `D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick`)                              │
+ │                                                                                                   │
+ │    Successfully read and concatenated content from **4 file(s)**.                                 │
+ │                                                                                                   │
+ │    **Processed Files:**                                                                           │
+ │    - `USER/App/Sequence_App/SequenceManager_App.c`                                                │
+ │    - `USER/App/Sequence_App/SequenceManager_App.h`                                                │
+ │    - `USER/App/Sequence_App/SequenceManager_Interface.c`                                          │
+ │    - `USER/App/Sequence_App/SequenceManager_Interface.h`                                          │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────╯
+✦
+  수정된 코드 잘 확인했습니다. 제안해 드린 내용들이 모두 잘 반영되었습니다.
+
+
+   - Sq_Manager_Task의 구조가 변경되어 타임아웃과 커맨드 처리가 지연 없이 수행됩니다.
+  마지막으로, 코드의 완성도를 더욱 높일 수 있는 몇 가지 간단한 제안을 드리며 이번 검토를 마무리하겠습니다.
+
+  ### 최종 개선 제안
+
+
+  1. SequenceManager_SendCmd 함수의 로직 수정
+  SequenceManager_Interface.c의 SequenceManager_SendCmd 함수에 작은 실수가 있습니다. p_dwData가 NULL일 때
+  p_dwData[dwCnt]에 접근하려고 해서 프로그램이 멈출 수 있습니다. p_dwData가 NULL이 아닐 때 복사하고, NULL일
+  때는 0으로 초기화하도록 수정해야 합니다.
+
+  `SequenceManager_Interface.c` 수정 제안:
+
+
+  `c
+  int32_t SequenceManager_SendCmd(SequenceCmdType_t cmdtype, uint32_t *p_dwData)
+  {
+    int32_t dwCnt;
+    SqManCmd_t tSendData;
+
+    tSendData.cmdType = cmdtype;
+
+    // p_dwData가 NULL이 아닌지 확인
+    if(p_dwData != NULL)
+    {
+      // NULL이 아닐 때만 데이터 복사
+      for(dwCnt = 0; dwCnt < 4; dwCnt++)
+      {
+        tSendData.payload.ParamData.dwData[dwCnt] = p_dwData[dwCnt];
+      }
+    }
+    else
+    {
+      // NULL일 경우, payload를 0으로 초기화
+      for(dwCnt = 0; dwCnt < 4; dwCnt++)
+      {
+        tSendData.payload.ParamData.dwData[dwCnt] = 0;
+      }
+    }
+
+    return Sequence_Cmd_Put(&tSendData);
+  }
+  `
+
+  #### 2. ANALYZING 상태의 상세 구현
+
+
+  현재 ANALYZING 상태는 한 번의 Analysis_Single_Run만 호출하고, Analysis_Receive_ScanData를 통해 첫 번째
+  들어오는 결과를 바로 최종 결과로 처리하고 있습니다. 실제로는 여러 채널(Flu A, Flu B, COVID)을 순차적으로
+  분석하고 그 결과를 취합해야 할 것입니다.
+
+
+  이 부분은 이전에 Analysis_App 검토 시 제안했던 Analysis_All_Run과 같은 기능을 구현하거나,
+  SequenceManager에서 각 채널의 분석을 순차적으로 호출하고 관리하는 방식으로 구현이 필요합니다. 현재는 임시
+  코드(placeholder)로 잘 구현되어 있으므로, 향후 이 부분을 실제 로직으로 채워나가시면 됩니다.
+
+
+  3. 매직 넘버(Magic Number) 개선
+  ChangeState나 Sq_Manager_Task 함수에서 결과 데이터를 다룰 때 dwData[0], dwData[1], dwData[2]와 같이
+  인덱스를 직접 사용하고 있습니다. 이 인덱스들이 각각 어떤 검사(Flu A, Flu B, COVID)를 의미하는지 명확하지
+  않아 실수의 여지가 있습니다.
+
+  enum을 사용하여 가독성과 유지보수성을 높일 수 있습니다.
+
+  개선 제안:
+
+
+  `c
+  // SequenceManager_Interface.h 와 같이 공용 헤더에 정의
+  typedef enum
+  {
+      RESULT_INDEX_FLU_A,
+      RESULT_INDEX_FLU_B,
+      RESULT_INDEX_COVID,
+
+      RESULT_INDEX_MAX
+  } ResultIndex_t;
+
+  // SqParam_t 구조체도 크기를 명확히 할 수 있습니다.
+  typedef struct
+  {
+    uint32_t dwData[RESULT_INDEX_MAX];
+  } SqParam_t;
+
+  // SequenceManager_App.c 에서 사용할 때
+  // ...
+  SystemData_Write(IDDD_DBA_REG_ADDRESS_RAM_FLU_A_STA, p_cmd->payload.ParamData.dwData[RESULT_INDEX_FLU_A]);
+  SystemData_Write(IDDD_DBA_REG_ADDRESS_RAM_FLU_B_STA, p_cmd->payload.ParamData.dwData[RESULT_INDEX_FLU_B]);
+  // ...
+  `
+
+  ---
+
+  ### 결론
+
+  수고 많으셨습니다! 이제 `SequenceManager`는 주요 버그가 모두 해결되어 안정적인 기반을 갖추게 되었습니다.
+
+
+   - (필수) SequenceManager_SendCmd의 NULL 포인터 접근 버그는 꼭 수정하셔야 합니다.
+  여러 번의 수정을 통해 코드의 품질이 크게 향상되었습니다. 이 기반 위에서 나머지 기능들을 구현하시면
+  성공적으로 프로젝트를 마무리하실 수 있을 것입니다.
+  
+
+
+
+
+  

@@ -1,0 +1,2799 @@
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\L2_00_IDDD_DBA_Interface\I │
+│    DDD_DBA_RAM_Interface.h" enum 선언 들은 어디로 옮기는게 좋을까?                                          │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 좋은 질문입니다. 그 enum 선언들은 여러 모듈에서 함께 사용하는 중요한 '공용 언어'이므로, 위치를 잘 정하는
+   것이 중요합니다.
+
+  결론부터 말씀드리면, IDDD_DBA_RegisterAddress.h 파일로 옮기는 것이 가장 이상적입니다.
+
+  이유는 다음과 같습니다.
+
+   1. 역할의 일관성:
+       * IDDD_DBA_RegisterAddress.h 파일은 데이터베이스의 각 주소(Address), 즉 데이터의 '이름(Key)'을 정의하는
+          역할을 합니다.
+       * IDDD_DBA_RAM_Interface.h에 있던 enum들은 그 주소에 저장될 데이터의 '값(Value)'을 정의합니다.
+       * 데이터의 '이름'과 '값'에 대한 정의를 하나의 파일(IDDD_DBA_RegisterAddress.h)에 모아두면, 이 파일이
+         시스템 데이터 구조 전체를 정의하는 '데이터 사전(Data Dictionary)' 또는 '스키마(Schema)' 로서의 역할을
+          명확하게 수행하게 됩니다.
+
+   2. 응집도 향상:
+       * 관련 있는 정보는 한 곳에 모아두는 것이 좋습니다(높은 응집도). 시스템의 데이터 구조를 이해하거나
+         수정해야 할 때, 이제 IDDD_DBA_RegisterAddress.h 파일 하나만 보면 되므로 매우 편리하고 실수를 줄일 수
+         있습니다.
+
+  따라서, IDDD_DBA_RAM_Interface.h에 있는 enum BLE_STATUS, enum SQ_STATUS 등의 모든 enum 선언을
+  IDDD_DBA_RegisterAddress.h 파일로 옮기시는 것을 추천합니다.
+
+
+
+╭────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > Storage_Task, Storage_App 코드를 작성 할려고 하는데,                                                    │
+│    "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\Storage_Interface.c"와    │
+│    "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L3_Application\Storage_App.c"에 작성   │
+│    되어야 할 코드를 제시만 해주고 설명을 해줘                                                              │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. 이전에 우리가 논의했던 아키텍처 원칙에 따라, 느린 EEPROM 쓰기 작업을 백그라운드에서 안전하게
+   처리하는 Storage_App과 Storage_Interface 코드를 제시하고 설명해 드리겠습니다.
+
+  이 구조의 핵심은, 다른 중요한 태스크가 Storage_Task에게 "이것 좀 저장해줘"라고 요청만 하고 즉시 자신의
+  다른 일을 계속할 수 있도록 하여, 시스템 전체의 응답성을 유지하는 것입니다.
+
+  ---
+
+  1. Storage_Interface.h (L2 - 공개 API 헤더)
+
+  이 파일은 다른 모듈(예: SequenceManager)이 저장 기능을 사용하기 위한 공식 창구(API)와 데이터 형식을
+  정의합니다.
+
+    1 #ifndef STORAGE_INTERFACE_H_
+    2 #define STORAGE_INTERFACE_H_
+    3
+    4 #include <stdint.h>
+    5
+    6 // 저장할 데이터의 종류를 정의하는 enum
+    7 // 필요에 따라 다른 데이터 종류를 추가할 수 있습니다.
+    8 typedef enum {
+    9     STORAGE_DATA_TYPE_TEST_RESULT,
+   10     STORAGE_DATA_TYPE_SYSTEM_LOG,
+   11 } StorageDataType_t;
+   12
+   13 // 저장할 테스트 결과 데이터의 구조체 (예시)
+   14 typedef struct {
+   15     uint32_t test_timestamp;
+   16     uint8_t  flu_a_result;
+   17     uint8_t  flu_b_result;
+   18     uint8_t  covid_result;
+   19     // ... 기타 필요한 결과 데이터 ...
+   20 } TestResultData_t;
+   21
+   22
+   23 /**
+   24  * @brief Storage 시스템을 초기화합니다. (내부적으로 L3 태스크를 생성)
+   25  *        시스템 시작 시 User_Main 등에서 한 번만 호출해야 합니다.
+   26  * @param  None
+   27  * @retval 0: 성공, 그 외: 실패
+   28  */
+   29 int32_t Storage_Interface_Init(void);
+   30
+   31 /**
+   32  * @brief 테스트 결과를 EEPROM에 저장하도록 요청합니다. (Non-blocking)
+   33  * @note  이 함수는 요청 즉시 반환되며, 실제 저장은 백그라운드에서 처리됩니다.
+   34  * @param p_result_data 저장할 결과 데이터 구조체의 포인터
+   35  * @retval 0: 성공, 그 외: 실패 (요청 큐가 가득 찼을 경우 등)
+   36  */
+   37 int32_t Storage_SaveTestResult(const TestResultData_t *p_result_data);
+   38
+   39 // 필요시 다른 종류의 데이터를 저장하는 함수를 추가할 수 있습니다.
+   40 // int32_t Storage_SaveSystemLog(const SystemLog_t *p_log_data);
+   41
+   42 #endif /* STORAGE_INTERFACE_H_ */
+
+  2. Storage_Interface.c (L2 - 공개 API 구현)
+
+  이 파일은 Storage_App의 큐에 명령을 보내는 역할을 합니다.
+
+    1 #include "Storage_Interface.h"
+    2 #include "Storage_App.h" // L3 App의 함수를 호출하기 위해 포함
+    3
+    4 // L2 인터페이스가 내부적으로 저장할 L3 큐 핸들
+    5 static QueueHandle_t g_storage_queue_handle = NULL;
+    6
+    7 int32_t Storage_Interface_Init(void)
+    8 {
+    9     // L3의 태스크 생성 함수를 호출합니다.
+   10     // Storage 태스크는 중요도가 낮으므로 낮은 우선순위를 부여합니다.
+   11     if (Storage_App_CreateTask(tskIDLE_PRIORITY + 1, 256) != 0)
+   12     {
+   13         return -1; // L3 태스크 생성 실패
+   14     }
+   15
+   16     // 생성된 큐의 핸들을 한번만 가져와서 내부 변수에 저장합니다.
+   17     g_storage_queue_handle = Storage_App_GetQueueHandle();
+   18     if (g_storage_queue_handle == NULL)
+   19     {
+   20         return -2; // 큐 핸들을 가져오기 실패
+   21     }
+   22
+   23     return 0;
+   24 }
+   25
+   26 int32_t Storage_SaveTestResult(const TestResultData_t *p_result_data)
+   27 {
+   28     if (g_storage_queue_handle == NULL) return -1; // 초기화 안됨
+   29     if (p_result_data == NULL) return -2; // 파라미터 에러
+   30
+   31     // L3 태스크에 전달할 명령을 생성합니다.
+   32     StorageCmd_t cmd;
+   33     cmd.data_type = STORAGE_DATA_TYPE_TEST_RESULT;
+   34     cmd.payload.test_result = *p_result_data; // 구조체 복사
+   35
+   36     // 큐로 명령을 보냅니다. 큐가 가득 찼으면 기다리지 않고 실패를 반환합니다.
+   37     if (xQueueSend(g_storage_queue_handle, &cmd, 0) != pdPASS)
+   38     {
+   39         return -3; // 큐 전송 실패
+   40     }
+   41
+   42     return 0;
+   43 }
+
+  3. Storage_App.h (L3 - 애플리케이션 헤더)
+
+  이 파일은 L2 인터페이스가 L3의 리소스를 생성하고 접근하기 위한 함수들을 정의합니다.
+
+    1 #ifndef STORAGE_APP_H_
+    2 #define STORAGE_APP_H_
+    3
+    4 #include "FreeRTOS.h"
+    5 #include "queue.h"
+    6 #include "Storage_Interface.h" // L2와 공유할 데이터 구조체를 사용하기 위해 포함
+    7
+    8 // L3 태스크와 L2 인터페이스가 주고받을 명령 구조체
+    9 typedef struct {
+   10     StorageDataType_t data_type;
+   11     union {
+   12         TestResultData_t test_result;
+   13         // SystemLog_t      system_log;
+   14     } payload;
+   15 } StorageCmd_t;
+   16
+   17
+   18 /**
+   19  * @brief StorageApp의 태스크와 큐를 생성합니다. L2 인터페이스에서 호출됩니다.
+   20  * @param  priority: 생성할 태스크의 우선순위
+   21  * @param  stack_size_words: 태스크에 할당할 스택 크기 (워드 단위)
+   22  * @retval 0: 성공, 그 외: 실패
+   23  */
+   24 int32_t Storage_App_CreateTask(uint32_t priority, uint16_t stack_size_words);
+   25
+   26 /**
+   27  * @brief 생성된 큐의 핸들을 반환합니다. L2 인터페이스에서 사용합니다.
+   28  * @param  None
+   29  * @retval QueueHandle_t: 성공 시 큐 핸들, 실패 시 NULL
+   30  */
+   31 QueueHandle_t Storage_App_GetQueueHandle(void);
+   32
+   33 #endif /* STORAGE_APP_H_ */
+
+  4. Storage_App.c (L3 - 애플리케이션 구현)
+
+  이 파일이 실제 EEPROM에 데이터를 쓰는 Storage_Task의 본체입니다.
+
+    1 #include "Storage_App.h"
+    2 #include "task.h"
+    3 // #include "hsEEPROM_Drv.h" // 실제 EEPROM 드라이버 헤더 (가정)
+    4
+    5 // --- 내부 전용(static) 전용 변수 ---
+    6 static QueueHandle_t g_storage_queue = NULL;
+    7 static TaskHandle_t  g_storage_task_handle = NULL;
+    8 // static hsEEPROM_DRV_Type g_eeprom_handle; // EEPROM 드라이버 핸들 (가정)
+    9
+   10
+   11 // --- Private function prototypes ---
+   12 static void Storage_App_Task(void *p_vParam);
+   13 static int32_t SaveDataToEeprom(const StorageCmd_t *p_cmd);
+   14
+   15
+   16 // --- 외부 공개 함수 ---
+   17 int32_t Storage_App_CreateTask(uint32_t priority, uint16_t stack_size_words)
+   18 {
+   19     // 5개의 저장 요청을 버퍼링할 수 있는 큐를 생성합니다.
+   20     g_storage_queue = xQueueCreate(5, sizeof(StorageCmd_t));
+   21     if (g_storage_queue == NULL) return -1;
+   22
+   23     BaseType_t status = xTaskCreate(Storage_App_Task, "StorageApp", stack_size_words, NULL,
+      priority, &g_storage_task_handle);
+   24     if (status != pdPASS) return -2;
+   25
+   26     return 0;
+   27 }
+   28
+   29 QueueHandle_t Storage_App_GetQueueHandle(void)
+   30 {
+   31     return g_storage_queue;
+   32 }
+   33
+   34
+   35 // --- 내부 동작 ---
+   36
+   37 /**
+   38  * @brief StorageApp의 핵심 동작을 수행하는 FreeRTOS 태스크입니다.
+   39  */
+   40 static void Storage_App_Task(void *p_vParam)
+   41 {
+   42     // EEPROM 드라이버 초기화 (가정)
+   43     // hsEEROM_DRV_Config(&g_eeprom_handle, ...);
+   44
+   45     for(;;)
+   46     {
+   47         StorageCmd_t received_cmd;
+   48
+   49         // 1. 큐에 새로운 저장 요청이 올 때까지 무한정 대기합니다.
+   50         if (xQueueReceive(g_storage_queue, &received_cmd, portMAX_DELAY) == pdPASS)
+   51         {
+   52             // 2. 요청이 들어오면, 실제 저장 함수를 호출합니다.
+   53             //    이 함수가 실행되는 동안 이 태스크는 Block되지만,
+   54             //    태스크의 우선순위가 낮으므로 다른 중요한 태스크에 영향을 주지 않습니다.
+   55             SaveDataToEeprom(&received_cmd);
+   56         }
+   57     }
+   58 }
+   59
+   60 /**
+   61  * @brief 수신된 명령에 따라 실제 EEPROM에 데이터를 쓰는 함수입니다.
+   62  */
+   63 static int32_t SaveDataToEeprom(const StorageCmd_t *p_cmd)
+   64 {
+   65     uint16_t write_address;
+   66     uint8_t* p_data_to_write;
+   67     uint16_t data_size;
+   68
+   69     switch (p_cmd->data_type)
+   70     {
+   71         case STORAGE_DATA_TYPE_TEST_RESULT:
+   72             // 결과 데이터를 저장할 EEPROM 주소를 계산합니다. (예: 다음 빈 슬롯 찾기)
+   73             // write_address = FindNextEmptyResultSlot();
+   74             p_data_to_write = (uint8_t*)&p_cmd->payload.test_result;
+   75             data_size = sizeof(TestResultData_t);
+   76             break;
+   77
+   78         case STORAGE_DATA_TYPE_SYSTEM_LOG:
+   79             // 로그 데이터를 저장할 EEPROM 주소를 계산합니다.
+   80             // write_address = FindNextEmptyLogSlot();
+   81             // ...
+   82             break;
+   83
+   84         default:
+   85             return -1; // 알 수 없는 데이터 타입
+   86     }
+   87
+   88     // 실제 EEPROM 쓰기 함수를 호출합니다. 이 함수는 느립니다.
+   89     // return hsEEROM_Write(&g_eeprom_handle, write_address, p_data_to_write, data_size);
+   90     return 0; // 임시 반환
+   91 }
+
+  동작 설명
+
+   1. 초기화:
+       * 시스템이 시작되면 User_Main에서 Storage_Interface_Init()(L2)를 호출합니다.
+       * L2는 Storage_App_CreateTask()(L3)를 호출하여, 낮은 우선순위의 Storage_App_Task와 이 태스크가 사용할
+         g_storage_queue를 생성합니다.
+       * L2는 생성된 큐의 핸들을 받아와 g_storage_queue_handle에 저장해 둡니다.
+
+   2. 저장 요청 (비동기 처리):
+       * SequenceManager가 테스트를 마치고 결과를 저장해야 할 때, Storage_SaveTestResult()(L2) 함수를
+         호출합니다.
+       * 이 함수는 매우 빠르게, 단지 저장할 데이터를 StorageCmd_t 구조체로 감싸서 g_storage_queue_handle에
+         xQueueSend 하고 즉시 반환됩니다.
+       * SequenceManager는 저장이 끝나기를 기다리지 않고, 바로 다음 동작(예: 결과 표시)을 수행할 수 있습니다.
+
+   3. 백그라운드 저장:
+       * Storage_App_Task(L3)는 평소에는 xQueueReceive에서 잠들어 있다가, 큐에 새로운 저장 요청이 들어오면
+         깨어납니다.
+       * 깨어난 태스크는 큐에서 명령을 꺼내 SaveDataToEeprom 함수를 호출합니다.
+       * 이 함수 안에서 실제 EEPROM 드라이버의 쓰기 함수가 호출됩니다. 이 작업은 수십~수백 ms가 걸려 태스크를
+         정지(Block)시키지만, Storage_App_Task는 우선순위가 매우 낮으므로 다른 중요한 태스크의 실행을 방해하지
+          않습니다.
+       * 쓰기가 완료되면, 태스크는 다시 루프의 처음으로 돌아가 다음 요청을 기다리며 잠듭니다.
+
+  이 구조를 통해, 시스템의 반응성을 해치는 느린 I/O 작업을 다른 핵심 로직과 완벽하게 분리하여 안정성과
+  성능을 모두 확보할 수 있습니다.
+  
+  
+  ────────────────────────────────────────────────────────╮
+│  > 요구사항에 따라 저장해야 하는 것들이 무엇이있을까?  │
+╰────────────────────────────────────────────────────────╯
+
+✦ 네, 이전에 검토했던 요구사항 정리 문서 (요구사항정리.pdf)를 바탕으로, 기기가 EEPROM에 저장해야 하는
+  데이터들을 정리해 드리겠습니다.
+
+  크게 '측정 결과 데이터'와 '설정 및 보정 데이터' 두 가지로 나눌 수 있습니다.
+
+  1. 측정 결과 데이터 (Test Result Data)
+
+  매번 검사를 수행할 때마다 생성되고 저장되어야 하는 이력 데이터입니다. 요구사항에 따라, 정상적인 테스트와
+  비정상(에러) 테스트 모두 저장해야 합니다.
+
+  하나의 결과 레코드에 포함되어야 할 정보는 다음과 같습니다.
+
+   * 고유 식별 정보:
+       * 테스트 일련번호: 몇 번째 테스트인지 식별하기 위한 고유 번호 (예: 1, 2, 3, ...).
+       * 테스트 시간: 검사가 완료된 시점의 날짜와 시간 (Timestamp).
+
+   * 카세트 정보:
+       * 카세트 Lot 번호: 검사에 사용된 코드 칩에서 읽어온 Lot 정보.
+
+   * 측정 원본 값 (Raw Data):
+       * C-Line 측정값
+       * Flu A Line 측정값 및 관련 Blank Line 측정값
+       * Flu B Line 측정값 및 관련 Blank Line 측정값
+       * COVID Line 측정값 및 관련 Blank Line 측정값
+
+   * 판정 결과:
+       * Flu A 판정 결과: 양성(+) 또는 음성(-).
+       * Flu B 판정 결과: 양성(+) 또는 음성(-).
+       * COVID 판정 결과: 양성(+) 또는 음성(-).
+
+   * 테스트 상태:
+       * 테스트 성공 여부: 정상적으로 완료되었는지, 또는 오류로 인해 중단되었는지.
+       * 에러 코드: 만약 오류가 발생했다면, 어떤 종류의 오류인지 나타내는 코드.
+
+  2. 설정 및 보정 데이터 (Configuration & Calibration Data)
+
+  기기가 동작하는 데 필요한 환경 설정값들입니다. 이 값들은 보통 출고 시 설정되거나, 통신 프로토콜(SDSCP)을
+  통해 업데이트되며, 전원이 꺼져도 유지되어야 합니다.
+
+   * 측정 파라미터:
+       * 측정용 LED 광량: 각 채널(Flu A, B, COVID)을 측정할 때 사용할 LED의 밝기 값.
+       * Photodiode 보정 값: 센서(Photodiode)의 민감도나 오프셋을 보정하기 위한 값.
+
+   * 기기 고유 정보:
+       * 기기 시리얼 번호
+       * 펌웨어 버전
+
+   * 기본 동작 설정:
+       * 기본 반응 시간: 코드 칩에 반응 시간 정보가 없을 경우 사용할 기본 대기 시간.
+       * 통신 설정: 블루투스 이름, 통신 속도 등.
+
+  이 두 종류의 데이터를 명확히 구분하여 관리하면, Storage_App에서 데이터를 저장하고 읽는 로직을 훨씬
+  체계적으로 구현할 수 있습니다.
+
+╭─────────────────────────────────────────────────────╮
+│  > StorageDataType_t에 어떤 내용이 들어 가야 하지?  │
+╰─────────────────────────────────────────────────────╯
+
+✦ 네, StorageDataType_t 열거형(enum)에는 Storage_Task가 저장해야 할 데이터의 종류를 명확하게 구분할 수 있는
+  값들이 들어가야 합니다.
+
+  이전에 정리한 요구사항에 따라, 최소한 다음 두 가지 핵심 데이터 유형을 정의해야 합니다.
+
+   1. 테스트 결과 (Test Result): 매번의 검사가 끝날 때마다 저장되는 데이터입니다.
+   2. 설정 값 (Configuration): LED 광량, 보정 값 등 기기의 동작 방식을 정의하며, 보통 통신을 통해 드물게
+      변경되는 데이터입니다.
+
+  여기에 추가로, 시스템의 주요 이벤트나 에러를 기록하기 위한 시스템 로그(System Log) 항목을 두면 나중에
+  문제를 추적하는 데 매우 유용할 수 있습니다.
+
+  이 내용을 바탕으로 StorageDataType_t를 다음과 같이 정의하는 것을 추천합니다.
+
+    1 /**
+    2  * @brief Storage_Task에 저장 요청을 보낼 때, 어떤 종류의 데이터인지 명시하는 열거형
+    3  */
+    4 typedef enum {
+    5     /**
+    6      * @brief 단일 테스트 결과 전체 레코드.
+    7      *        검사가 끝날 때마다 이 타입으로 저장 요청을 보냅니다.
+    8      *        데이터는 보통 EEPROM의 순차적인 공간에 계속 누적됩니다.
+    9      */
+   10     STORAGE_DATA_TYPE_TEST_RESULT,
+   11
+   12     /**
+   13      * @brief 시스템의 모든 설정 및 보정 값 블록.
+   14      *        통신(SDSCP)을 통해 설정이 변경되었을 때, 변경된 내용을
+   15      *        한 번에 저장하기 위해 이 타입으로 요청을 보냅니다.
+   16      *        데이터는 보통 EEPROM의 고정된 특정 영역에 덮어씁니다.
+   17      */
+   18     STORAGE_DATA_TYPE_CONFIGURATION,
+   19
+   20     /**
+   21      * @brief 시스템의 중요 이벤트나 에러 로그.
+   22      *        치명적인 에러가 발생했거나, 중요한 상태 변경이 있을 때
+   23      *        기록을 남기기 위해 사용될 수 있습니다.
+   24      */
+   25     STORAGE_DATA_TYPE_SYSTEM_LOG,
+   26
+   27 } StorageDataType_t;
+
+  이렇게 데이터의 종류를 명확히 구분하면, Storage_App_Task 내부에서 switch 문을 사용해 각 데이터의 종류에
+  따라 서로 다른 처리(예: 다른 주소에 저장, 다른 형식으로 저장 등)를 하도록 구현할 수 있어 코드가 훨씬
+  체계적으로 됩니다.
+
+╭──────────────────────────────────────────────────────────────────────────────────────╮
+│  > typedef struct                                                                    │
+│    {                                                                                 │
+│       uint32_t test_timestamp;                                                       │
+│       uint8_t  flu_a_result;                                                         │
+│       uint8_t  flu_b_result;                                                         │
+│       uint8_t  covid_result;                                                         │
+│       // ... 기타 필요한 결과 데이터 ...                                             │
+│    }TestResultData_t;                                                                │
+│     이걸 Input Inpterface 처럼 공용 명령 구조체를 사용하면 안될려나? typedef struct  │
+│    {                                                                                 │
+│      uint32_t dwCmd;                                                                 │
+│      uint32_t dwData[4];                                                             │
+│    }InputCmd_t;                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 좋은 질문입니다. 기존에 사용하던 InputCmd_t와 같은 공용 구조체를 재사용하면 코드가 통일성 있어 보일 수
+  있습니다.
+
+  하지만 결론부터 말씀드리면, 그렇게 해서는 안 됩니다. TestResultData_t와 같이 명확한 구조체를 사용하는 것이
+   훨씬 더 안전하고 좋은 설계입니다.
+
+  두 방식의 차이점과 왜 TestResultData_t가 더 나은 방법인지 설명해 드리겠습니다.
+
+  1. 가독성 및 유지보수성 (Readability & Maintainability)
+
+  두 코드를 비교해 보겠습니다.
+
+  나쁜 예 (공용 구조체 사용):
+
+    1 // 데이터를 보내는 쪽
+    2 InputCmd_t cmd;
+    3 cmd.dwCmd = CMD_SAVE_RESULT;
+    4 cmd.dwData[0] = get_timestamp(); // dwData[0]이 시간이라는 것을 기억해야 함
+    5 cmd.dwData[1] = (flu_a << 16) | (flu_b << 8) | covid; // 3개의 결과를 하나의 32비트 정수에
+      합쳐야 함
+    6 ...
+    7
+    8 // 데이터를 받는 쪽 (Storage_App_Task)
+    9 uint32_t timestamp = received_cmd.dwData[0];
+   10 uint8_t flu_a = (received_cmd.dwData[1] >> 16) & 0xFF;
+   11 // ... 복잡한 비트 연산으로 원래 값을 복원해야 함
+   * 문제점: dwData[0]이 무엇을 의미하는지, dwData[1]에는 어떤 데이터가 어떻게 압축되어 있는지 코드를 본
+     사람이 전부 기억하거나 주석을 찾아봐야 합니다. 실수를 유발하기 매우 쉽고, 나중에 코드를 수정하기가 극도로
+      어렵습니다.
+
+  좋은 예 (명확한 구조체 사용):
+
+    1 // 데이터를 보내는 쪽
+    2 StorageCmd_t cmd;
+    3 cmd.data_type = STORAGE_DATA_TYPE_TEST_RESULT;
+    4 cmd.payload.test_result.test_timestamp = get_timestamp(); // 이름만 봐도 명확함
+    5 cmd.payload.test_result.flu_a_result = flu_a;
+    6 ...
+    7
+    8 // 데이터를 받는 쪽 (Storage_App_Task)
+    9 uint32_t timestamp = received_cmd.payload.test_result.test_timestamp;
+   10 uint8_t flu_a = received_cmd.payload.test_result.flu_a_result;
+   11 // ... 비트 연산 없이 명확하게 데이터에 접근 가능
+   * 장점: 코드가 그 자체로 문서가 됩니다. test_timestamp라는 이름만 봐도 무엇을 하는지 명확히 알 수 있어
+     실수가 없고 유지보수가 매우 쉬워집니다.
+
+  2. 타입 안전성 (Type Safety)
+
+   * 공용 구조체를 사용하면 컴파일러는 dwData 배열에 어떤 종류의 데이터가 들어가는지 전혀 알지 못합니다.
+     개발자가 실수로 dwData[0]과 dwData[1]에 엉뚱한 값을 넣어도 컴파일러는 에러를 알려주지 못합니다.
+   * 명확한 구조체를 사용하면 test_timestamp 필드는 uint32_t 타입이라는 것을 컴파일러가 알고 있으므로, 만약
+     다른 타입의 데이터를 넣으려고 하면 경고나 에러를 발생시켜 버그를 미리 막아줍니다.
+
+  3. 확장성 (Extensibility)
+
+   * 나중에 테스트 결과에 raw_data_value라는 항목을 하나 더 추가해야 한다고 가정해 보겠습니다.
+   * 공용 구조체를 사용했다면, dwData[4] 배열의 크기가 부족해지므로 InputCmd_t 구조체 자체를 변경해야 합니다.
+     이는 이 구조체를 사용하는 모든 코드(Input, Storage 등)에 영향을 미치는 큰 변경입니다.
+   * 명확한 구조체를 사용하면, TestResultData_t 구조체 안에 uint32_t raw_data_value; 한 줄만 추가하면 됩니다.
+     다른 코드에는 아무런 영향을 주지 않습니다.
+
+  결론
+
+  InputCmd_t와 같은 공용 구조체는 버튼 클릭처럼 단순하고 데이터가 거의 없는 이벤트를 전달할 때는 유용할 수
+  있습니다.
+
+  하지만 테스트 결과처럼 여러 개의 명확한 의미를 가진 데이터들의 묶음(레코드)을 전달할 때는, 반드시
+  TestResultData_t와 같이 그 데이터의 의미를 명확하게 나타내는 전용 구조체를 만들어 사용해야 합니다. 이것이
+  버그를 줄이고, 장기적으로 훨씬 더 안정적이고 유지보수하기 좋은 코드를 만드는 전문가적인 방법입니다.
+
+╭────────────────────────────────────────────────────────────────────────────────╮
+│  > test_timestamp는 시간을 저장 하는것 같은데 그냥 저장 카운트로 할수도 있어?  │
+╰────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 물론입니다. test_timestamp를 실제 시간이 아닌, 단순 저장 카운트(또는 테스트 일련번호)로 사용하는 것은
+  충분히 가능하며, 상황에 따라 더 간단하고 좋은 방법일 수 있습니다.
+
+  두 방식의 장단점을 설명해 드릴 테니, 제품의 최종 요구사항에 맞춰 선택하시면 됩니다.
+
+  옵션 1: 단순 카운트 사용 (Sequence Number)
+
+  TestResultData_t 구조체를 다음과 같이 변경합니다.
+
+   1 typedef struct
+   2 {
+   3    uint32_t test_sequence_number; // 1, 2, 3, ... 와 같이 증가하는 카운트
+   4    uint8_t  flu_a_result;
+   5    uint8_t  flu_b_result;
+   6    uint8_t  covid_result;
+   7    // ...
+   8 } TestResultData_t;
+
+  장점:
+
+   * 구현이 매우 간단함: RTC(Real-Time Clock) 같은 별도의 하드웨어나 시간 동기화 로직이 전혀 필요 없습니다.
+     전역 변수 하나만 두거나, 저장할 때마다 EEPROM에서 마지막 카운트를 읽어와 1만 더해주면 됩니다.
+   * 직관적임: "5번째 테스트 결과" 와 같이 데이터를 순서대로 관리하기에 용이합니다.
+
+  단점:
+
+   * 정보 손실: "언제" 테스트를 했는지에 대한 정보가 완전히 사라집니다. 나중에 결과를 분석하거나 이력을 추적할
+      때, 시간 정보는 매우 중요할 수 있습니다.
+   * 동기화 문제: 기기의 데이터를 외부 PC나 앱으로 전송할 때, "5번째 테스트"라는 정보만으로는 의미가
+     부족합니다. 실제 시간이 없으면 외부 시스템과 데이터를 연동하기 어렵습니다.
+
+  ---
+
+  옵션 2: 시간 정보 사용 (Timestamp)
+
+  현재 구조 그대로 test_timestamp를 사용합니다.
+
+  장점:
+
+   * 풍부한 정보: "2025년 9월 2일 15시 30분에 수행된 테스트" 와 같이 매우 구체적인 이력 추적이 가능합니다.
+     이는 의료기기나 데이터 분석이 중요한 제품에서는 거의 필수적인 요소입니다.
+   * 외부 연동성: 데이터를 외부 시스템과 동기화할 때, 시간 정보는 전 세계적으로 통용되는 기준이므로 데이터
+     통합이 매우 쉽습니다.
+
+  단점:
+
+   * RTC 필요: 정확한 시간을 유지하려면 MCU의 RTC 기능을 활성화하고, 필요하다면 배터리 백업도 구성해야 합니다.
+   * 시간 동기화: 기기 자체의 RTC는 오차가 발생할 수 있으므로, 외부 장치(PC, 스마트폰)와 주기적으로 시간을
+     동기화하는 로직이 필요할 수 있습니다.
+
+  ---
+
+  추천 및 결론
+
+  두 가지를 모두 사용하는 것이 가장 이상적일 수 있습니다.
+
+   1 typedef struct
+   2 {
+   3    uint32_t test_sequence_number; // 순차 번호
+   4    uint32_t test_timestamp;       // 실제 시간
+   5    uint8_t  flu_a_result;
+   6    // ...
+   7 } TestResultData_t;
+
+  하지만 둘 중 하나만 선택해야 한다면, 제품의 핵심 요구사항에 따라 결정해야 합니다.
+
+   * "단순히 기기 내에서 순서대로 결과만 저장하면 된다" -> 단순 카운트 방식이 구현하기 쉽고 효율적입니다.
+   * "나중에라도 PC나 앱에서 결과 이력을 관리해야 한다" -> 타임스탬프 방식이 필수적입니다.
+
+  요구사항을 다시 한번 검토해 보시고, 시간 정보가 꼭 필요한지 여부에 따라 결정하시는 것을 추천합니다.
+
+╭─────────────────────────────────────────────────────────────╮
+│  > 기기에 RTC가 없어서 타임스템프를 사용하기 어려울것 같아  │
+╰─────────────────────────────────────────────────────────────╯
+
+✦ 네, RTC가 없다면 타임스탬프를 사용하는 것은 불가능에 가깝습니다. 알려주셔서 감사합니다.
+
+  그렇다면 말씀하신 대로 단순 카운트 (`test_sequence_number`) 방식으로 구현하는 것이 이 하드웨어에서는 가장
+  현실적이고 올바른 방법입니다.
+
+  다만, 이 카운트는 전원이 꺼져도 유지되어야 하므로, 단순히 RAM에 변수로만 두어서는 안 됩니다. 전원이 껐다
+  켜질 때마다 0으로 초기화되는 문제를 막기 위한 방법이 필요합니다.
+
+  추천 구현 방법: 부팅 시 마지막 결과 스캔
+
+  가장 안정적이고 EEPROM의 수명도 아낄 수 있는 방법은, 부팅할 때 저장된 마지막 결과를 스캔하여 다음 시퀀스
+  번호를 결정하는 것입니다.
+
+  동작 원리:
+
+   1. 부팅 시 (초기화):
+       * Storage_App_Task가 시작될 때, EEPROM의 결과 저장 영역을 처음부터 순서대로 읽습니다.
+       * 각 레코드가 유효한지 확인하며(예: 특정 매직 넘버나 체크섬 확인), 마지막으로 저장된 유효한 레코드의
+         test_sequence_number를 찾아냅니다.
+       * 찾아낸 마지막 번호를 RAM에 있는 카운터 변수에 설정합니다. (만약 저장된 결과가 하나도 없다면 0으로
+         시작합니다.)
+
+   2. 결과 저장 시:
+       * 새로운 결과를 저장하라는 요청이 오면, RAM에 있는 카운터 값을 1 증가시킵니다.
+       * 이 새로운 카운터 값이 포함된 TestResultData_t 구조체를 EEPROM의 다음 빈 공간에 저장합니다.
+       * 이 방식은 결과 데이터를 쓸 때 외에는 EEPROM에 추가적인 쓰기를 할 필요가 없어 효율적입니다.
+
+  코드 예시
+
+  이러한 로직을 Storage_App.c에 어떻게 적용할 수 있는지 코드로 보여드리겠습니다.
+
+  `Storage_App.c`
+
+    1 #include "Storage_App.h"
+    2 #include "task.h"
+    3 // #include "hsEEPROM_Drv.h"
+    4
+    5 // --- 내부 전용(static) 전용 변수 ---
+    6 static QueueHandle_t g_storage_queue = NULL;
+    7 static TaskHandle_t  g_storage_task_handle = NULL;
+    8
+    9 // --- 추가 ---
+   10 // 현재 시퀀스 번호를 저장할 RAM 변수
+   11 static uint32_t g_current_sequence_number = 0;
+   12
+   13
+   14 // --- Private function prototypes ---
+   15 static void Storage_App_Task(void *p_vParam);
+   16 static int32_t SaveDataToEeprom(const StorageCmd_t *p_cmd);
+   17 // --- 추가 ---
+   18 static void InitializeSequenceNumber(void);
+   19
+   20
+   21 // --- 외부 공개 함수 (변경 없음) ---
+   22 // ... CreateTask, GetQueueHandle ...
+   23
+   24
+   25 // --- 내부 동작 ---
+   26
+   27 /**
+   28  * @brief StorageApp의 핵심 동작을 수행하는 FreeRTOS 태스크입니다.
+   29  */
+   30 static void Storage_App_Task(void *p_vParam)
+   31 {
+   32     // --- 추가 ---
+   33     // 1. 태스크가 시작되면, EEPROM을 스캔하여 마지막 시퀀스 번호를 찾아 초기화합니다.
+   34     InitializeSequenceNumber();
+   35
+   36     for(;;)
+   37     {
+   38         StorageCmd_t received_cmd;
+   39         if (xQueueReceive(g_storage_queue, &received_cmd, portMAX_DELAY) == pdPASS)
+   40         {
+   41             SaveDataToEeprom(&received_cmd);
+   42         }
+   43     }
+   44 }
+   45
+   46 /**
+   47  * @brief 수신된 명령에 따라 실제 EEPROM에 데이터를 쓰는 함수입니다.
+   48  */
+   49 static int32_t SaveDataToEeprom(const StorageCmd_t *p_cmd)
+   50 {
+   51     if (p_cmd->data_type == STORAGE_DATA_TYPE_TEST_RESULT)
+   52     {
+   53         // --- 수정 ---
+   54         // 1. RAM에 있는 현재 시퀀스 번호를 1 증가시킵니다.
+   55         g_current_sequence_number++;
+   56
+   57         // 2. 새로운 결과 데이터 구조체를 만들고, 증가된 시퀀스 번호를 넣습니다.
+   58         TestResultData_t result_to_save = p_cmd->payload.test_result;
+   59         result_to_save.test_sequence_number = g_current_sequence_number;
+   60
+   61         // 3. 이 데이터를 EEPROM의 다음 빈 공간에 씁니다.
+   62         // uint16_t write_address = FindNextEmptySlot();
+   63         // hsEEROM_Write(write_address, (uint8_t*)&result_to_save, sizeof(TestResultData_t));
+   64
+   65         return 0;
+   66     }
+   67     // ... 다른 데이터 타입 처리 ...
+   68     return -1;
+   69 }
+   70
+   71 /**
+   72  * @brief [추가] 부팅 시 EEPROM을 스캔하여 마지막 시퀀스 번호를 찾아 초기화하는 함수
+   73  */
+   74 static void InitializeSequenceNumber(void)
+   75 {
+   76     // 이 함수는 EEPROM의 결과 저장 영역을 순회하며
+   77     // 마지막으로 저장된 유효한 레코드를 찾는 로직을 구현해야 합니다.
+   78     //
+   79     // 의사 코드:
+   80     // last_valid_record = NULL;
+   81     // for (address in eeprom_result_area) {
+   82     //     record = ReadRecord(address);
+   83     //     if (IsValid(record)) {
+   84     //         last_valid_record = record;
+   85     //     } else {
+   86     //         // 첫 번째 비유효 레코드를 만나면 스캔 중지
+   87     //         break;
+   88     //     }
+   89     // }
+   90     //
+   91     // if (last_valid_record != NULL) {
+   92     //     g_current_sequence_number = last_valid_record->test_sequence_number;
+   93     // } else {
+   94     //     g_current_sequence_number = 0; // 저장된 결과가 하나도 없음
+   95     // }
+   96
+   97     // 임시로 0으로 초기화
+   98     g_current_sequence_number = 0;
+   99 }
+
+  이렇게 구현하시면, RTC 없이도 전원이 꺼져도 계속 유지되는 안정적인 테스트 카운트(일련번호) 기능을 만드실
+  수 있습니다.
+
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > `test_sequence_number`을 `test__number` 만 하고 싶어 시퀀스 넘버는 기기 동작 의 시퀀스와 혼돈 될 수   │
+│    있어                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 좋은 생각입니다.
+
+  test_sequence_number는 말씀하신 대로 기기의 동작 시퀀스(sequence)와 충분히 혼동될 수 있습니다.
+
+  test_number로 변경하면 "테스트 번호" 또는 "테스트 일련번호"라는 의미가 훨씬 명확해져 코드의 가독성이 더
+  좋아집니다.
+
+  아래와 같이 수정하시는 것을 추천합니다.
+
+  `Storage_Interface.h`
+
+   1 typedef struct
+   2 {
+   3    // test_sequence_number -> test_number 로 변경
+   4    uint32_t test_number;
+   5    uint8_t  flu_a_result;
+   6    uint8_t  flu_b_result;
+   7    uint8_t  covid_result;
+   8    // ...
+   9 } TestResultData_t;
+
+  이전 답변에서 test_sequence_number를 다뤘던 모든 로직(부팅 시 스캔, 저장 시 1 증가 등)은 이름만
+  test_number로 바꾸어 동일하게 적용하시면 됩니다.
+
+  더 명확한 이름을 제안해주셔서 감사합니다.
+
+╭───────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > STORAGE_DATA_TYPE_CONFIGURATION에 대한 인터페이스 함수도 별도로 만들어야 하는건가? LED 설정 값을   │
+│    EEPROM에 저장 하고 싶으면 어떻게 해야 하지?                                                        │
+╰───────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 아주 좋은 질문입니다. 두 가지 질문에 대해 단계별로 나누어 답변해 드리겠습니다.
+
+  1. 설정 저장을 위한 별도 인터페이스 함수가 필요한가?
+
+  네, 반드시 별도의 전용 함수를 만드는 것이 좋습니다.
+
+  Storage_SaveTestResult() 함수가 테스트 결과 저장 전용이듯이, 설정 저장을 위한
+  Storage_SaveConfiguration()과 같은 명확한 이름의 함수를 Storage_Interface에 추가해야 합니다.
+
+  이유:
+
+   * 명확성 및 안전성: Storage_SaveConfiguration()이라는 함수 이름은 "설정 값을 저장한다"는 목적을 명확히
+     알려줍니다. 또한, 이 함수는 '설정 값 구조체'만 인자로 받도록 강제하여, 개발자가 실수로 엉뚱한 데이터를
+     넘기는 것을 막아줍니다.
+   * 추상화: 사용하는 쪽(예: 통신을 처리하는 Comm_Task)에서는 내부적으로 STORAGE_DATA_TYPE_CONFIGURATION이라는
+      명령이 어떻게 만들어지고 큐로 전송되는지 전혀 알 필요가 없습니다. 그저 Storage_SaveConfiguration() 함수
+     하나만 호출하면 됩니다.
+
+  ---
+
+  2. LED 설정 값을 EEPROM에 저장하는 방법
+
+  아래 3단계 과정을 통해 구현할 수 있습니다.
+
+  1단계: 설정 데이터 구조체 정의
+
+  먼저, EEPROM에 저장할 모든 설정 값들을 담는 구조체를 정의해야 합니다. 이 구조체는 여러 모듈에서 공유해야
+  하므로 Storage_Interface.h에 정의하는 것이 좋습니다.
+
+  `Storage_Interface.h`
+
+    1 // ... (기존 코드) ...
+    2
+    3 // --- 추가 ---
+    4 // EEPROM에 저장될 시스템 설정 값 전체를 담는 구조체
+    5 typedef struct
+    6 {
+    7     uint32_t led1_brightness;
+    8     uint32_t led2_brightness;
+    9     // ... 다른 LED 설정 값들 ...
+   10
+   11     uint32_t photodiode_offset;
+   12     // ... 다른 보정 값들 ...
+   13
+   14     // 구조체의 유효성 검사를 위한 매직 넘버 또는 체크섬
+   15     uint32_t magic_number;
+   16
+   17 } SystemConfig_t;
+   18
+   19 // ... (기존 함수 선언) ...
+
+  2단계: L2 인터페이스 및 L3 명령 구조체 수정
+
+  이제 Storage_SaveConfiguration() 함수를 인터페이스에 추가하고, 이 명령을 L3로 전달하기 위한 StorageCmd_t
+  구조체를 확장합니다.
+
+  `Storage_Interface.h`
+
+   1 // ... (기존 코드) ...
+   2
+   3 // --- 추가 ---
+   4 /**
+   5  * @brief 시스템 설정 값을 EEPROM에 저장하도록 요청합니다.
+   6  * @param p_config 저장할 설정 데이터 구조체의 포인터
+   7  * @retval 0: 성공, 그 외: 실패
+   8  */
+   9 int32_t Storage_SaveConfiguration(const SystemConfig_t *p_config);
+
+  `Storage_App.h`
+
+    1 // ... (기존 코드) ...
+    2
+    3 // L3 태스크와 L2 인터페이스가 주고받을 명령 구조체
+    4 typedef struct {
+    5     StorageDataType_t data_type;
+    6     union {
+    7         TestResultData_t test_result;
+    8         // --- 추가 ---
+    9         SystemConfig_t   configuration; // 설정 값 저장용 payload
+   10     } payload;
+   11 } StorageCmd_t;
+   12
+   13 // ... (기존 함수 선언) ...
+
+  `Storage_Interface.c`
+
+    1 // ... (기존 코드) ...
+    2
+    3 // --- 추가 ---
+    4 int32_t Storage_SaveConfiguration(const SystemConfig_t *p_config)
+    5 {
+    6     if (g_storage_queue_handle == NULL) return -1;
+    7     if (p_config == NULL) return -2;
+    8
+    9     StorageCmd_t cmd;
+   10     cmd.data_type = STORAGE_DATA_TYPE_CONFIGURATION;
+   11     cmd.payload.configuration = *p_config; // 구조체 복사
+   12
+   13     if (xQueueSend(g_storage_queue_handle, &cmd, 0) != pdPASS)
+   14     {
+   15         return -3; // 큐 전송 실패
+   16     }
+   17
+   18     return 0;
+   19 }
+
+  3단계: L3 앱(Storage_App) 로직 추가
+
+  마지막으로, Storage_App_Task가 STORAGE_DATA_TYPE_CONFIGURATION 명령을 받았을 때 실제 EEPROM에 쓰는 로직을
+  추가합니다.
+
+  `Storage_App.c`
+
+    1 // ... (기존 코드) ...
+    2
+    3 // --- 추가 ---
+    4 // 설정 값이 저장될 EEPROM의 고정 주소 (예시)
+    5 #define EEPROM_ADDR_CONFIGURATION   0x0000
+    6
+    7 // ... (기존 함수들) ...
+    8
+    9 /**
+   10  * @brief 수신된 명령에 따라 실제 EEPROM에 데이터를 쓰는 함수입니다.
+   11  */
+   12 static int32_t SaveDataToEeprom(const StorageCmd_t *p_cmd)
+   13 {
+   14     uint16_t write_address;
+   15     const uint8_t* p_data_to_write;
+   16     uint16_t data_size;
+   17
+   18     switch (p_cmd->data_type)
+   19     {
+   20         case STORAGE_DATA_TYPE_TEST_RESULT:
+   21             // ... (기존 결과 저장 로직) ...
+   22             break;
+   23
+   24         // --- 추가 ---
+   25         case STORAGE_DATA_TYPE_CONFIGURATION:
+   26             // 설정 값은 항상 고정된 주소에 덮어씁니다.
+   27             write_address = EEPROM_ADDR_CONFIGURATION;
+   28             p_data_to_write = (const uint8_t*)&p_cmd->payload.configuration;
+   29             data_size = sizeof(SystemConfig_t);
+   30
+   31             // 실제 EEPROM 쓰기 함수를 호출합니다.
+   32             // return hsEEROM_Write(&g_eeprom_handle, write_address, p_data_to_write,
+      data_size);
+   33             break;
+   34
+   35         default:
+   36             return -1;
+   37     }
+   38     return 0;
+   39 }
+
+  이렇게 하면, 예를 들어 통신 태스크(Comm_Task)가 외부로부터 새로운 LED 설정 값을 수신했을 때,
+  SystemConfig_t 구조체를 채워서 Storage_SaveConfiguration() 함수를 호출하기만 하면, 모든 저장 과정이
+  백그라운드에서 안전하게 처리됩니다.
+
+╭────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > 설정 값 저장은                                                                                  │
+│    "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\SystemData.c"의   │
+│    SystemData_SaveAllSettingsToROM() 호출 하면 되지 않을까?                                        │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 시스템 전체 아키텍처의 핵심을 찌르는 매우 중요한 질문입니다. 두 모듈의 역할을 어떻게 정립할지에 대한
+  좋은 고민입니다.
+
+  결론부터 말씀드리면, 두 모듈은 각자의 명확한 역할이 있으며, 함께 사용되어야 합니다.
+
+  SystemData_SaveAllSettingsToROM()을 직접 호출하는 방식의 문제점은 '느린 동기(Blocking) 호출' 이라는
+  점입니다.
+
+  두 모듈의 역할을 다시 명확히 구분해 보겠습니다.
+
+   * `SystemData` 모듈의 역할: RAM에 있는 데이터 캐시(Cache)의 관리자
+       * 역할: 시스템의 모든 공유 데이터(실시간 상태, 설정 값 캐시 등)를 RAM 상에서 관리하는 유일한
+         창구입니다.
+       * 특징: SystemData_Read/Write는 뮤텍스로 보호되지만, RAM에 접근하므로 매우 빠릅니다. 다른 태스크가 이
+         함수들을 호출해도 거의 지연 없이 즉시 반환됩니다.
+
+   * `Storage_App` 모듈의 역할: 느린 물리 저장소(EEPROM)의 비동기 처리기
+       * 역할: EEPROM에 실제로 데이터를 쓰는 것과 같이, 시간이 오래 걸리는 I/O 작업을 백그라운드에서 처리하는
+         전담 태스크입니다.
+       * 특징: 다른 태스크로부터 "저장해줘" 라는 요청만 받고, 실제 느린 작업은 자신의 낮은 우선순위 태스크에서
+          처리합니다. 요청한 태스크는 기다릴 필요가 없습니다.
+
+  왜 직접 호출하면 안 되는가?
+
+  만약 Comm_Task가 SystemData_SaveAllSettingsToROM()을 직접 호출한다고 상상해 보겠습니다.
+
+   1. SystemData_SaveAllSettingsToROM() 함수는 내부적으로 EEPROM에 데이터를 쓰는 hsEEROM_Write()를 호출합니다.
+   2. hsEEROM_Write() 함수는 쓰기가 완료될 때까지 수십~수백 ms 동안 함수를 빠져나오지 못하고 멈춰있게(Block)
+      됩니다.
+   3. 결과적으로, 이 함수를 호출한 Comm_Task 역시 그 시간 동안 멈춰버립니다. Comm_Task가 멈추는 동안에는
+      외부에서 오는 다른 어떤 통신 명령에도 반응할 수 없게 되어 시스템 전체의 반응성이 떨어집니다.
+
+  이것이 바로 우리가 Storage_App이라는 별도의 백그라운드 태스크를 만든 이유입니다.
+
+  올바른 연동 방법
+
+  두 모듈은 다음과 같이 아름답게 협력해야 합니다.
+
+   1. 데이터 변경: Comm_Task는 외부에서 새로운 LED 설정 값을 받으면, SystemData_Write()를 호출하여 RAM에 있는
+      `SystemData`의 설정 값 캐시를 즉시 업데이트합니다. 이 작업은 매우 빠릅니다.
+
+   2. 물리 저장 요청: RAM의 캐시가 변경된 후, 이 내용을 EEPROM에 물리적으로 저장하기 위해 Comm_Task는
+      Storage_SaveConfiguration() 함수를 호출합니다.
+
+   3. 비동기 처리:
+       * Storage_SaveConfiguration() 함수는 SystemData 모듈로부터 현재 설정 값 전체를 읽어옵니다. (이 작업
+         또한 RAM 접근이므로 매우 빠릅니다.)
+       * 읽어온 설정 값 데이터를 Storage_App의 큐(Queue)에 넣고 즉시 반환됩니다. Comm_Task는 이제 다른 일을 할
+          수 있습니다.
+       * Storage_App의 낮은 우선순위 태스크가 큐에 데이터가 들어온 것을 확인하고, 깨어나서 EEPROM에 쓰는 느린
+         작업을 아무도 방해하지 않는 환경에서 처리합니다.
+
+  이 구조를 통해, SystemData는 데이터의 '현재 상태'를 책임지고, Storage_App은 그 상태를 물리적으로
+  '영속화'하는 책임을 맡게 되어 역할이 명확하게 분리되고 시스템의 안정성과 반응성이 모두 보장됩니다.
+
+╭──────────────────────────────────────────────────╮
+│  > 이럴 때 상태 저장 명령은 어떻게 내려야 하지?  │
+╰──────────────────────────────────────────────────╯
+
+✦ 네, 방금 논의한 구조에서 설정 저장 명령을 내리는 구체적인 방법을 코드로 보여드리겠습니다.
+
+  명령을 내리는 주체(예: Comm_Task)는 두 단계로 동작하게 됩니다.
+
+   1. 1단계: RAM에 있는 `SystemData` 캐시 값 변경
+   2. 2단계: `Storage_Interface`를 통해 백그라운드 저장 요청
+
+  아래는 Comm_Task가 외부로부터 새로운 LED 밝기 값과 포토다이오드 오프셋 값을 수신했다고 가정한 예시
+  코드입니다.
+
+  Comm_Task에서의 명령 흐름 예시
+
+    1 // Comm_Task.c 또는 관련 파일
+    2
+    3 #include "SystemData.h"       // SystemData 모듈 사용을 위해 포함
+    4 #include "Storage_Interface.h"  // Storage_Interface 모듈 사용을 위해 포함
+    5
+    6 /**
+    7  * @brief 외부로부터 새로운 설정 값을 수신했을 때 호출되는 함수 (가상)
+    8  */
+    9 void OnSettingsReceived(uint32_t new_led_brightness, uint32_t new_offset)
+   10 {
+   11     // --- 1단계: RAM에 있는 SystemData 캐시 값 즉시 업데이트 ---
+   12     // 이 작업은 빠르고 동기적으로(synchronously) 처리됩니다.
+   13
+   14     // LED1 밝기 값을 RAM 캐시에 업데이트
+   15     SystemData_Write(IDDD_DBA_REG_ROM_LED1, new_led_brightness);
+   16
+   17     // Photodiode 오프셋 값을 RAM 캐시에 업데이트
+   18     // (주소는 예시이며, IDDD_DBA_RegisterAddress.h에 정의된 값을 사용해야 합니다)
+   19     SystemData_Write(IDDD_DBA_REG_PD_OFFSET, new_offset);
+   20
+   21     // ... 다른 설정 값들도 필요하다면 동일하게 업데이트 ...
+   22
+   23
+   24     // --- 2단계: 변경된 캐시 내용을 EEPROM에 저장하도록 비동기 요청 ---
+   25     // 이 함수는 요청만 보내고 즉시 반환되므로, Comm_Task가 멈추지 않습니다.
+   26     int32_t result = Storage_SaveConfiguration();
+   27
+   28     if (result != 0)
+   29     {
+   30         // 스토리지 큐가 가득 차는 등 요청에 실패했을 때의 예외 처리
+   31     }
+   32 }
+
+  Storage_SaveConfiguration() 내부 구현 (재확인)
+
+  위에서 호출된 Storage_SaveConfiguration() 함수는 다음과 같이 SystemData와 Storage_App을 연결하는 '다리'
+  역할을 합니다.
+
+  `Storage_Interface.c`
+
+    1 #include "Storage_Interface.h"
+    2 #include "Storage_App.h"
+    3 #include "SystemData.h" // SystemData로부터 데이터를 가져오기 위해 포함
+    4
+    5 int32_t Storage_SaveConfiguration(void)
+    6 {
+    7     if (g_storage_queue_handle == NULL) return -1;
+    8
+    9     // 1. SystemData로부터 현재 RAM에 캐시된 설정 값 전체를 가져옵니다.
+   10     SystemConfig_t current_config;
+   11     int32_t result = SystemData_GetAllSettings(&current_config); // 이 함수는 SystemData에 새로
+      만들어야 합니다.
+   12     if (result != 0)
+   13     {
+   14         return -2; // SystemData에서 데이터를 가져오는 데 실패
+   15     }
+   16
+   17     // 2. 가져온 데이터를 Storage_App에 보낼 명령으로 포장합니다.
+   18     StorageCmd_t cmd;
+   19     cmd.data_type = STORAGE_DATA_TYPE_CONFIGURATION;
+   20     cmd.payload.configuration = current_config;
+   21
+   22     // 3. 백그라운드 저장을 위해 큐로 명령을 보냅니다.
+   23     if (xQueueSend(g_storage_queue_handle, &cmd, 0) != pdPASS)
+   24     {
+   25         return -3; // 큐 전송 실패
+   26     }
+   27
+   28     return 0;
+   29 }
+  (참고: 위 코드가 동작하려면 `SystemData` 모듈에 `SystemConfig_t` 구조체 전체를 복사해주는
+  `SystemData_GetAllSettings()` 함수를 추가로 만들어야 합니다.)
+
+  전체 흐름 요약
+
+   1. `Comm_Task`: "LED 밝기를 100으로 바꿔줘" -> SystemData_Write() 호출 (RAM 값 즉시 변경)
+   2. `Comm_Task`: "이제 저장해줘" -> Storage_SaveConfiguration() 호출 (빠르게 반환)
+   3. `Storage_Interface`: SystemData로부터 현재 설정 값 전체를 읽어옴 -> Storage_App의 큐에 던져 넣음
+   4. `Storage_App_Task`: 큐에 명령이 들어온 것을 보고 깨어남 -> EEPROM에 쓰는 느린 작업을 혼자 처리함
+
+  이처럼 각 모듈이 자신의 역할에만 집중하도록 명령을 내리면, 시스템 전체가 매우 체계적이고 안정적으로
+  동작하게 됩니다.
+
+╭────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > SystemData_Write(IDDD_DBA_REG_ROM_LED1, new_led_brightness); 이걸루 값을 바꾸고 Storage_Task 에서   │
+│    SystemData_SaveAllSettingsToROM() 함수를 호출 하면 되는거 아닌가?                                   │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 맞습니다. 그렇게 구현할 수도 있습니다. 정말 좋은 아이디어이고, 또 다른 유효한 설계 방식입니다.
+
+  말씀하신 방식과 제가 이전에 제안한 방식의 차이점과 각각의 장단점을 설명해 드리겠습니다.
+
+  사용자님께서 제안하신 방식 (저장 신호만 전달)
+
+  이 방식의 동작 흐름은 다음과 같습니다.
+
+   1. `Comm_Task`: SystemData_Write()를 호출하여 RAM 캐시를 변경합니다.
+   2. `Comm_Task`: Storage_Task의 큐에는 "이제 저장해" 라는 데이터가 없는 단순한 '신호(Trigger)'만 보냅니다.
+   3. `Storage_Task`: 신호를 받으면, 스스로 `SystemData_SaveAllSettingsToROM()` 함수를 직접 호출하여 저장을
+      수행합니다.
+
+  장점:
+
+   * 직관적인 책임: "저장하는 태스크(Storage_Task)가 저장할 데이터를 가져오는 책임(SystemData 호출)까지
+     진다"는 점에서 매우 직관적으로 느껴질 수 있습니다.
+   * 메시지 단순화: 큐를 통해 데이터 전체를 복사해서 전달할 필요 없이, 단순한 신호만 보내므로 메시지 전달
+     비용이 거의 없습니다.
+
+  단점:
+
+   * 높은 결합도 (Tightly Coupled): Storage_Task가 SystemData 모듈을 직접 알고 호출해야 합니다. 즉,
+     Storage_App.c 파일에 #include "SystemData.h" 코드가 들어가야 합니다. 이렇게 되면 Storage_App 모듈은
+     SystemData 모듈 없이는 테스트하거나 재사용하기가 어려워집니다.
+
+  제가 제안했던 방식 (데이터를 메시지로 전달)
+
+   1. `Comm_Task`: SystemData_Write()를 호출하여 RAM 캐시를 변경합니다.
+   2. `Comm_Task`: Storage_SaveConfiguration()을 호출합니다.
+   3. `Storage_Interface`: SystemData로부터 현재 설정 값 데이터 전체를 읽어와서 Storage_Task의 큐에 메시지로
+      전달합니다.
+   4. `Storage_Task`: 큐로 전달받은 데이터를 그냥 EEPROM에 쓰기만 합니다. 이 데이터가 어디서 왔는지 전혀 신경
+      쓰지 않습니다.
+
+  장점:
+
+   * 낮은 결합도 (Loosely Coupled): Storage_Task는 SystemData의 존재를 전혀 알 필요가 없습니다. 그의 유일한
+     임무는 "큐로 데이터가 들어오면, EEPROM에 쓰는 것" 입니다. 이 덕분에 Storage_App 모듈은 매우 독립적이어서,
+      다른 어떤 프로젝트에도 쉽게 재사용할 수 있고 테스트하기도 매우 편리합니다.
+
+  단점:
+
+   * 데이터 복사: 큐를 통해 데이터 구조체 전체가 복사되는 오버헤드가 있지만, 설정 값 데이터 크기 정도에서는
+     성능에 미치는 영향이 거의 무시할 수 있는 수준입니다.
+
+  결론 및 추천
+
+  > 두 방식 모두 동작하는 올바른 설계이지만, 일반적으로는 결합도(Coupling)가 낮은 두 번째 방식이 더
+  권장됩니다.
+
+  모듈을 독립적으로 만들어 재사용성을 높이는 것이 장기적으로 더 유지보수하기 좋은 코드를 만들기 때문입니다.
+
+  하지만 사용자님의 제안처럼 Storage_Task가 SystemData를 직접 호출하는 방식도 충분히 합리적이고, 시스템의
+  구조를 어떻게 바라보느냐에 따른 설계 철학의 차이일 수 있습니다.
+
+  만약 사용자님의 방식대로 구현한다면, Storage_Interface와 Storage_App 코드는 아래와 같이 더 단순해질
+  것입니다.
+
+  사용자님 제안 방식의 코드 예시
+
+  `Storage_Interface.c`
+
+    1 // 이제 SystemData를 알 필요가 없음
+    2 #include "Storage_Interface.h"
+    3 #include "Storage_App.h"
+    4
+    5 // ... Init 함수는 동일 ...
+    6
+    7 // 함수가 매우 단순해짐
+    8 int32_t Storage_TriggerSaveConfiguration(void)
+    9 {
+   10     if (g_storage_queue_handle == NULL) return -1;
+   11
+   12     StorageCmd_t cmd;
+   13     cmd.data_type = STORAGE_DATA_TYPE_CONFIGURATION; // 데이터 없이 타입만 전달
+   14
+   15     if (xQueueSend(g_storage_queue_handle, &cmd, 0) != pdPASS)
+   16     {
+   17         return -3;
+   18     }
+   19     return 0;
+   20 }
+
+  `Storage_App.c`
+
+    1 #include "Storage_App.h"
+    2 #include "SystemData.h" // SystemData를 직접 호출하기 위해 포함
+    3
+    4 // ...
+    5
+    6 static void Storage_App_Task(void *p_vParam)
+    7 {
+    8     for(;;)
+    9     {
+   10         StorageCmd_t received_cmd;
+   11         if (xQueueReceive(g_storage_queue, &received_cmd, portMAX_DELAY) == pdPASS)
+   12         {
+   13             if (received_cmd.data_type == STORAGE_DATA_TYPE_CONFIGURATION)
+   14             {
+   15                 // Storage_Task가 직접 SystemData의 저장 함수를 호출
+   16                 SystemData_SaveAllSettingsToROM();
+   17             }
+   18             else if (received_cmd.data_type == STORAGE_DATA_TYPE_TEST_RESULT)
+   19             {
+   20                 // ... 결과 저장 로직 ...
+   21             }
+   22         }
+   23     }
+   24 }
+
+╭─────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > 지금까지 이야기 한 내용으로                                                                          │
+│    "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\Input_Interface.c"와   │
+│    "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L3_Application\Storage_App.c"에     │
+│    들어갈 코드를 다시 전체적으로 제시 해주고 설명 해                                                    │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. 지금까지 우리가 함께 논의하고 설계한 내용을 바탕으로, 최종적으로 완성된 Input_Interface.c와
+  Storage_App.c 파일의 전체 코드를 각각 제시하고 설명해 드리겠습니다.
+
+  ---
+
+  1. D:\...\USER\L2_Interface\Input_Interface.c
+
+  이 파일은 Input 모듈의 L2 인터페이스 역할을 합니다. 자신의 태스크나 큐를 소유하지 않고, L3 애플리케이션이
+  생성한 자원을 사용하여 다른 모듈에게 표준화된 통신 방법을 제공하는 'API 게이트웨이'입니다.
+
+  제시 코드:
+
+    1 #include "IDDD_Input_Interface.h"
+    2 #include "IDDD_Input_App.h"       // L3 App의 함수를 호출하기 위해 포함
+    3
+    4 /**
+    5  * @brief L2 인터페이스가 내부적으로 저장할 L3 큐 핸들.
+    6  *        이 모듈 안에서만 사용되도록 static으로 선언합니다.
+    7  */
+    8 static QueueHandle_t g_input_queue_handle = NULL;
+    9
+   10 /**
+   11  * @brief Input 시스템 전체를 초기화합니다.
+   12  * @note  이 함수는 시스템 시작 시 User_Main 등에서 한 번만 호출되어야 합니다.
+   13  *        내부적으로 L3의 태스크와 큐 생성을 지시하고, 통신에 사용할 큐 핸들을 받아옵니다.
+   14  */
+   15 int32_t IDDD_Input_Interface_Init(void)
+   16 {
+   17     // 1. L3 애플리케이션에 태스크와 큐를 생성하도록 지시합니다.
+   18     //    태스크의 우선순위와 스택 크기 같은 정책은 이 L2 인터페이스 레벨에서 결정합니다.
+   19     if (IDDD_Input_App_CreateTask(IDDD_INPUT_APP_PRIO, IDDD_INPUT_APP_MEM) != 0)
+   20     {
+   21         return -1; // L3 리소스 생성 실패
+   22     }
+   23
+   24     // 2. 생성된 큐의 핸들을 L3로부터 한 번만 가져와서 내부 변수에 저장해 둡니다.
+   25     g_input_queue_handle = IDDD_Input_App_GetQueueHandle();
+   26     if (g_input_queue_handle == NULL)
+   27     {
+   28         return -2; // 큐 핸들을 가져오는 데 실패
+   29     }
+   30
+   31     return 0; // 성공
+   32 }
+   33
+   34 /**
+   35  * @brief Input 모듈의 큐로 명령을 보냅니다.
+   36  * @note  Input_App 자기 자신(이벤트 발생 시) 또는 다른 모듈(SystemControl 등)이 호출할 수
+      있습니다.
+   37  * @param p_tSendMem 보낼 명령 데이터의 포인터
+   38  * @param wPutWaitTime 큐가 가득 찼을 때 기다릴 시간 (Tick)
+   39  * @retval 0: 성공, OS_QUE_FULL: 큐가 가득 참
+   40  */
+   41 int32_t IDDD_InputCmd_Send(InputCmd_t *p_tSendMem, uint16_t wPutWaitTime)
+   42 {
+   43     // 초기화가 되었는지, 파라미터가 유효한지 확인
+   44     if (g_input_queue_handle == NULL || p_tSendMem == NULL)
+   45     {
+   46         return OS_SYS_ERR;
+   47     }
+   48
+   49     if (xQueueSend(g_input_queue_handle, p_tSendMem, wPutWaitTime) != pdPASS)
+   50     {
+   51         return OS_QUE_FULL;
+   52     }
+   53
+   54     return 0; // 성공
+   55 }
+   56
+   57 /**
+   58  * @brief Input 모듈의 큐로부터 메시지를 받아옵니다.
+   59  * @note  주로 SystemControl_Task가 Input 모듈이 보낸 이벤트를 수신하기 위해 사용합니다.
+   60  * @param p_tSendMem 메시지를 저장할 구조체의 포인터
+   61  * @param wGetWaitTime 큐가 비어있을 때 기다릴 시간 (Tick)
+   62  * @retval 0: 성공, OS_QUE_EMPTY: 큐가 비어있음
+   63  */
+   64 int32_t IDDD_InputCmd_Get(InputCmd_t *p_tSendMem, uint16_t wGetWaitTime)
+   65 {
+   66     // 초기화가 되었는지, 파라미터가 유효한지 확인
+   67     if (g_input_queue_handle == NULL || p_tSendMem == NULL)
+   68     {
+   69         return OS_SYS_ERR;
+   70     }
+   71
+   72     if (xQueueReceive(g_input_queue_handle, p_tSendMem, wGetWaitTime) != pdPASS)
+   73     {
+   74         return OS_QUE_EMPTY;
+   75     }
+   76
+   77     return 0; // 성공
+   78 }
+
+  코드 설명:
+   * 이 파일은 우리가 논의한 대로 IDDD_Input_App.h에 정의된 함수를 호출하여 L3의 태스크와 큐 생성을
+     트리거합니다.
+   * g_input_queue_handle이라는 static 변수에 큐 핸들을 저장하여, Send와 Get 함수가 매번 큐 핸들을 물어보지
+     않고 효율적으로 동작하게 합니다.
+   * Send와 Get 함수는 FreeRTOS의 xQueueSend, xQueueReceive 함수를 단순히 감싸서, 다른 모듈이 FreeRTOS API를
+     직접 알 필요 없이 일관된 인터페이스를 사용하도록 합니다.
+
+  ---
+
+  2. D:\...\USER\L3_Application\Storage_App.c
+
+  이 파일은 L3 애플리케이션 역할을 합니다. 느린 EEPROM 쓰기 작업을 전담하는 낮은 우선순위의 태스크를 직접
+  소유하고 실행하는 '능동적인 일꾼'입니다.
+
+  제시 코드:
+
+     1 #include "Storage_App.h"
+     2 #include "task.h"
+     3
+     4 // --- L1 드라이버 헤더 (가정) ---
+     5 // #include "hsEEPROM_Drv.h"
+     6
+     7 // --- 내부 전용(static) 변수 ---
+     8 static QueueHandle_t g_storage_queue = NULL;
+     9 static TaskHandle_t  g_storage_task_handle = NULL;
+    10
+    11 // 전원이 꺼져도 유지되어야 하는 현재 테스트 번호 (RAM 변수)
+    12 static uint32_t g_current_test_number = 0;
+    13
+    14
+    15 // --- 내부 함수 프로토타입 ---
+    16 static void Storage_App_Task(void *p_vParam);
+    17 static void InitializeTestNumber(void);
+    18 static int32_t ProcessStorageCommand(const StorageCmd_t *p_cmd);
+    19
+    20
+    21 // --- 외부 공개 함수 (L2 인터페이스가 호출) ---
+    22
+    23 int32_t Storage_App_CreateTask(uint32_t priority, uint16_t stack_size_words)
+    24 {
+    25     // 5개의 저장 요청을 버퍼링할 수 있는 큐를 생성합니다.
+    26     g_storage_queue = xQueueCreate(5, sizeof(StorageCmd_t));
+    27     if (g_storage_queue == NULL) return -1;
+    28
+    29     BaseType_t status = xTaskCreate(Storage_App_Task, "StorageApp", stack_size_words, NULL,
+       priority, &g_storage_task_handle);
+    30     if (status != pdPASS) return -2;
+    31
+    32     return 0;
+    33 }
+    34
+    35 QueueHandle_t Storage_App_GetQueueHandle(void)
+    36 {
+    37     return g_storage_queue;
+    38 }
+    39
+    40
+    41 // --- 내부 동작 구현 ---
+    42
+    43 /**
+    44  * @brief StorageApp의 핵심 동작을 수행하는 FreeRTOS 태스크입니다.
+    45  */
+    46 static void Storage_App_Task(void *p_vParam)
+    47 {
+    48     // 1. 태스크가 시작되면, EEPROM을 스캔하여 마지막 테스트 번호를 찾아 초기화합니다.
+    49     InitializeTestNumber();
+    50
+    51     for(;;)
+    52     {
+    53         StorageCmd_t received_cmd;
+    54
+    55         // 2. 큐에 새로운 저장 요청이 올 때까지 무한정 대기합니다.
+    56         if (xQueueReceive(g_storage_queue, &received_cmd, portMAX_DELAY) == pdPASS)
+    57         {
+    58             // 3. 요청이 들어오면, 실제 저장 처리 함수를 호출합니다.
+    59             ProcessStorageCommand(&received_cmd);
+    60         }
+    61     }
+    62 }
+    63
+    64 /**
+    65  * @brief 수신된 명령에 따라 실제 EEPROM에 데이터를 쓰는 함수입니다.
+    66  */
+    67 static int32_t ProcessStorageCommand(const StorageCmd_t *p_cmd)
+    68 {
+    69     // EEPROM 쓰기에 필요한 변수들
+    70     uint16_t write_address;
+    71     const uint8_t* p_data_to_write;
+    72     uint16_t data_size;
+    73
+    74     switch (p_cmd->data_type)
+    75     {
+    76         case STORAGE_DATA_TYPE_TEST_RESULT:
+    77         {
+    78             // 1. RAM에 있는 현재 테스트 번호를 1 증가시킵니다.
+    79             g_current_test_number++;
+    80
+    81             // 2. 새로운 결과 데이터 구조체를 만들고, 증가된 테스트 번호를 넣습니다.
+    82             TestResultData_t result_to_save = p_cmd->payload.test_result;
+    83             result_to_save.test_number = g_current_test_number;
+    84
+    85             // 3. 이 데이터를 EEPROM의 다음 빈 공간에 씁니다.
+    86             // write_address = FindNextEmptyResultSlot(); // 다음 슬롯 주소 찾는 로직 필요
+    87             p_data_to_write = (const uint8_t*)&result_to_save;
+    88             data_size = sizeof(TestResultData_t);
+    89
+    90             // hsEEROM_Write(write_address, p_data_to_write, data_size);
+    91             break;
+    92         }
+    93
+    94         case STORAGE_DATA_TYPE_CONFIGURATION:
+    95         {
+    96             // 설정 값은 항상 고정된 주소에 덮어씁니다.
+    97             // write_address = EEPROM_ADDR_CONFIGURATION; // 설정 저장 주소
+    98             p_data_to_write = (const uint8_t*)&p_cmd->payload.configuration;
+    99             data_size = sizeof(SystemConfig_t);
+   100
+   101             // hsEEROM_Write(write_address, p_data_to_write, data_size);
+   102             break;
+   103         }
+   104
+   105         default:
+   106             return -1; // 알 수 없는 데이터 타입
+   107     }
+   108     return 0;
+   109 }
+   110
+   111 /**
+   112  * @brief 부팅 시 EEPROM을 스캔하여 마지막 테스트 번호를 찾아 g_current_test_number를
+       초기화합니다.
+   113  */
+   114 static void InitializeTestNumber(void)
+   115 {
+   116     // 이 함수는 EEPROM의 결과 저장 영역을 순회하며
+   117     // 마지막으로 저장된 유효한 레코드의 'test_number'를 찾는 로직을 구현해야 합니다.
+   118     // 만약 저장된 결과가 하나도 없다면 0으로 설정합니다.
+   119     //
+   120     // 예시:
+   121     // uint32_t last_found_number = 0;
+   122     // FindLastTestNumberInEeprom(&last_found_number);
+   123     // g_current_test_number = last_found_number;
+   124
+   125     // 현재는 임시로 0으로 초기화합니다.
+   126     g_current_test_number = 0;
+   127 }
+
+  코드 설명:
+   * 이 파일은 Storage_App_Task라는 낮은 우선순위의 태스크를 생성하고 실행합니다.
+   * InitializeTestNumber(): 태스크가 시작될 때 가장 먼저 호출되어, 전원이 꺼져도 테스트 번호가 유지되도록
+     EEPROM을 스캔하여 마지막 번호를 찾아 g_current_test_number 변수를 초기화합니다. (이 함수의 상세 구현은
+     EEPROM 정책에 따라 추가로 필요합니다.)
+   * Storage_App_Task는 평소에는 xQueueReceive에서 잠들어 있다가, Storage_Interface를 통해 저장 요청이
+     들어오면 깨어납니다.
+   * ProcessStorageCommand(): 큐로 받은 명령의 data_type에 따라, 테스트 결과를 저장할지 또는 설정 값을
+     저장할지를 결정하여 각각 다른 방식으로 처리합니다.
+   * 이 모든 느린 작업은 다른 중요한 태스크에 영향을 주지 않고 백그라운드에서 안전하게 처리됩니다.
+   
+   
+   
+   ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > Storage에서 설정 값을 EEPROM에 저장 하고 읽어 오고 하는 기능을 구현 하고 싶은데 어떻게 하지?  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. Storage 모듈을 이용해 설정 값을 EEPROM에 저장하고, 부팅 시 다시 읽어오는 전체 기능에 대한
+  구현 방법을 제시하고 설명해 드리겠습니다.
+
+  이 기능은 동기식 로딩(초기화)과 비동기식 저장(동작 중) 두 부분으로 나뉩니다.
+
+  핵심 설계
+
+   1. 설정 값 로딩 (부팅 시):
+       * 시스템이 시작될 때, Storage_Interface에 있는 동기식(Blocking) 함수 Storage_LoadConfiguration()을 단
+         한 번 호출합니다.
+       * 이 함수는 EEPROM에서 설정 값을 직접 읽어와서, 유효한 값인지 확인합니다.
+       * 읽어온 값은 시스템의 중앙 데이터 관리자인 `SystemData` 모듈의 RAM 캐시에 저장합니다.
+       * 만약 EEPROM이 비어있다면(최초 부팅), 코드에 하드코딩된 기본(Default) 설정 값을 SystemData 캐시에
+         로드하고, 이 기본 값을 다시 EEPROM에 저장해 줍니다.
+
+   2. 설정 값 저장 (동작 중):
+       * 이것은 우리가 이전에 설계한 비동기(Non-blocking) 방식입니다.
+       * Comm_Task 등 다른 태스크가 SystemData의 RAM 캐시를 변경한 후, Storage_SaveConfiguration()을
+         호출합니다.
+       * 이 함수는 SystemData로부터 현재 설정 값 전체를 읽어와 Storage_App의 큐에 던져 넣고 즉시 리턴합니다.
+       * Storage_App의 낮은 우선순위 태스크가 백그라운드에서 실제 저장을 수행합니다.
+
+  ---
+
+  코드 구현 예시
+
+  아래는 이 전체 흐름을 구현하기 위해 각 파일에 추가/수정되어야 할 코드입니다.
+
+  1. SystemData 모듈 수정 (SystemData.h, SystemData.c)
+
+  Storage 모듈이 설정 값 전체를 한 번에 읽고 쓸 수 있도록 SystemData에 두 개의 헬퍼 함수를 추가합니다.
+
+  `SystemData.h`
+
+    1 // ... (기존 코드) ...
+    2
+    3 // --- 추가 ---
+    4 // SystemConfig_t 구조체는 Storage_Interface.h에 정의되어 있다고 가정
+    5 #include "Storage_Interface.h"
+    6
+    7 /**
+    8  * @brief SystemData의 ROM 캐시 전체를 인자로 받은 구조체로 덮어씁니다.
+    9  */
+   10 void SystemData_SetAllSettings(const SystemConfig_t *p_config);
+   11
+   12 /**
+   13  * @brief SystemData의 ROM 캐시 전체를 인자로 받은 구조체 포인터에 복사합니다.
+   14  */
+   15 void SystemData_GetAllSettings(SystemConfig_t *p_config);
+
+  `SystemData.c`
+
+    1 #include "SystemData.h"
+    2 #include "string.h" // memcpy 사용
+    3
+    4 // ... (기존 코드) ...
+    5
+    6 // --- 추가 ---
+    7 void SystemData_SetAllSettings(const SystemConfig_t *p_config)
+    8 {
+    9     if (p_config == NULL) return;
+   10
+   11     if (xSemaphoreTakeRecursive(g_data_mutex, ...))
+   12     {
+   13         // g_rom_cache는 uint32_t 배열이므로, SystemConfig_t 크기에 맞게 복사
+   14         memcpy(g_rom_cache, p_config, sizeof(SystemConfig_t));
+   15         xSemaphoreGiveRecursive(g_data_mutex);
+   16     }
+   17 }
+   18
+   19 void SystemData_GetAllSettings(SystemConfig_t *p_config)
+   20 {
+   21     if (p_config == NULL) return;
+   22
+   23     if (xSemaphoreTakeRecursive(g_data_mutex, ...))
+   24     {
+   25         memcpy(p_config, g_rom_cache, sizeof(SystemConfig_t));
+   26         xSemaphoreGiveRecursive(g_data_mutex);
+   27     }
+   28 }
+
+  2. Storage_Interface 모듈 수정 (Storage_Interface.h, Storage_Interface.c)
+
+  이제 Storage_Interface에 로딩 함수를 추가하고, 저장 함수를 완성합니다.
+
+  `Storage_Interface.h`
+
+    1 // ... (SystemConfig_t 정의는 여기에) ...
+    2
+    3 // --- 추가 ---
+    4 /**
+    5  * @brief [동기] EEPROM에서 설정 값을 읽어 SystemData 캐시에 로드합니다.
+    6  * @note  시스템 부팅 시 한 번만 호출되어야 합니다.
+    7  * @retval 0: 성공, 그 외: 실패
+    8  */
+    9 int32_t Storage_LoadConfiguration(void);
+   10
+   11 /**
+   12  * @brief [비동기] 현재 SystemData 캐시의 설정 값을 EEPROM에 저장하도록 요청합니다.
+   13  * @retval 0: 성공, 그 외: 실패
+   14  */
+   15 int32_t Storage_SaveConfiguration(void);
+
+  `Storage_Interface.c`
+
+    1 #include "Storage_Interface.h"
+    2 #include "Storage_App.h"
+    3 #include "SystemData.h"
+    4 // #include "hsEEPROM_Drv.h"
+    5
+    6 #define EEPROM_ADDR_CONFIGURATION   0x0000
+    7 #define CONFIG_MAGIC_NUMBER         0x1A2B3C4D
+    8
+    9 // ... (Init 함수, SaveTestResult 함수는 동일) ...
+   10
+   11 int32_t Storage_LoadConfiguration(void)
+   12 {
+   13     SystemConfig_t config_from_eeprom;
+   14
+   15     // 1. EEPROM의 고정 주소에서 설정 값 블록을 직접 읽어옵니다.
+   16     // hsEEROM_Read(EEPROM_ADDR_CONFIGURATION, (uint8_t*)&config_from_eeprom,
+      sizeof(SystemConfig_t));
+   17
+   18     // 2. 읽어온 데이터가 유효한지 매직 넘버로 확인합니다.
+   19     if (config_from_eeprom.magic_number == CONFIG_MAGIC_NUMBER)
+   20     {
+   21         // 3a. 유효하다면, 이 데이터를 SystemData의 RAM 캐시로 로드합니다.
+   22         SystemData_SetAllSettings(&config_from_eeprom);
+   23     }
+   24     else
+   25     {
+   26         // 3b. 유효하지 않다면 (최초 부팅), 기본값을 생성합니다.
+   27         SystemConfig_t default_config;
+   28         default_config.led1_brightness = 100;
+   29         default_config.photodiode_offset = 0;
+   30         default_config.magic_number = CONFIG_MAGIC_NUMBER;
+   31         // ... 다른 기본값 설정 ...
+   32
+   33         // 4. 기본값을 SystemData의 RAM 캐시에 로드합니다.
+   34         SystemData_SetAllSettings(&default_config);
+   35
+   36         // 5. 이 기본값을 다음 부팅을 위해 EEPROM에 저장하도록 '비동기' 요청을 보냅니다.
+   37         Storage_SaveConfiguration();
+   38     }
+   39     return 0;
+   40 }
+   41
+   42 int32_t Storage_SaveConfiguration(void)
+   43 {
+   44     if (g_storage_queue_handle == NULL) return -1;
+   45
+   46     // 1. SystemData로부터 현재 RAM 캐시의 설정 값 전체를 가져옵니다.
+   47     SystemConfig_t current_config;
+   48     SystemData_GetAllSettings(&current_config);
+   49
+   50     // 2. 가져온 데이터를 Storage_App에 보낼 명령으로 포장합니다.
+   51     StorageCmd_t cmd;
+   52     cmd.data_type = STORAGE_DATA_TYPE_CONFIGURATION;
+   53     cmd.payload.configuration = current_config;
+   54
+   55     // 3. 백그라운드 저장을 위해 큐로 명령을 보냅니다.
+   56     if (xQueueSend(g_storage_queue_handle, &cmd, 0) != pdPASS)
+   57     {
+   58         return -3;
+   59     }
+   60     return 0;
+   61 }
+
+  3. User_Main.c 에서 호출
+
+  시스템 초기화 과정에서 Storage_LoadConfiguration()을 호출해 줍니다.
+
+    1 // User_Main.c
+    2
+    3 void System_Init(void)
+    4 {
+    5     // ...
+    6     SystemData_Init();
+    7     Storage_Interface_Init();
+    8     // ...
+    9
+   10     // [중요] 다른 모듈들이 설정 값을 사용하기 전에,
+   11     // EEPROM에서 설정 값을 읽어 SystemData 캐시를 채우는 작업을 먼저 수행합니다.
+   12     Storage_LoadConfiguration();
+   13
+   14     // ... 다른 모듈 초기화 (Display_Init, Input_Init 등) ...
+   15 }
+
+  이제 시스템이 부팅되면 Storage_LoadConfiguration을 통해 EEPROM의 설정 값이 SystemData의 RAM 캐시로
+  로딩되고, 다른 모든 태스크는 SystemData_Read를 통해 이 설정 값을 빠르게 읽어서 사용하게 됩니다. 설정
+  변경이 필요할 때는 SystemData_Write로 캐시를 변경한 뒤, Storage_SaveConfiguration을 호출하여
+  백그라운드에서 안전하게 EEPROM으로 동기화할 수 있습니다.
+
+╭───────────────────────────────────────────────────────────────────────────────────────╮
+│  > 전체 값을 복사 하는 방식 보다 종속 적인 방식이라도 기존 코드를 그대로 사용 할거야  │
+╰───────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. 데이터 전체를 복사하는 방식 대신, Storage_Task가 SystemData에 직접 의존하여 저장하는
+  방식으로 코드를 수정하여 다시 제시해 드리겠습니다.
+
+  이 방식은 말씀하신 대로 모듈 간의 결합도는 높아지지만, 큐를 통해 데이터를 복사하는 과정이 없어지므로
+  구조가 더 단순하게 느껴질 수 있습니다.
+
+  아래는 이 "종속적인" 설계 방식을 적용한 전체 코드입니다.
+
+  1. SystemData 모듈 수정 (SystemData.h, SystemData.c)
+
+  Storage_App이 직접 호출할 수 있도록, 실제 EEPROM에 쓰는 함수를 SystemData 모듈에 구현합니다.
+
+  `SystemData.h`
+
+    1 // ... (기존의 Read, Write, RunTransaction, Init 함수 선언) ...
+    2
+    3 // --- 추가 ---
+    4 /**
+    5  * @brief [동기] SystemData의 현재 ROM 캐시 내용을 EEPROM에 저장합니다.
+    6  * @note  이 함수는 EEPROM 쓰기로 인해 Block될 수 있으므로,
+    7  *        시간에 민감하지 않은 낮은 우선순위의 태스크에서만 호출해야 합니다.
+    8  * @retval 0: 성공, 그 외: 실패
+    9  */
+   10 int32_t SystemData_SaveAllSettingsToROM(void);
+
+  `SystemData.c`
+
+    1 #include "SystemData.h"
+    2 #include "string.h"
+    3 // #include "hsEEPROM_Drv.h" // L1 EEPROM 드라이버
+    4
+    5 #define EEPROM_ADDR_CONFIGURATION   0x0000
+    6
+    7 // ... (기존의 g_data_mutex, g_rom_cache 등 변수 선언) ...
+    8 // ... (기존의 Init, Read, Write, RunTransaction 함수 구현) ...
+    9
+   10 // --- 추가 ---
+   11 int32_t SystemData_SaveAllSettingsToROM(void)
+   12 {
+   13     int32_t status = 0;
+   14
+   15     // 데이터 접근을 위해 뮤텍스를 잠급니다.
+   16     if (xSemaphoreTakeRecursive(g_data_mutex, ...))
+   17     {
+   18         // 현재 g_rom_cache의 내용을 EEPROM의 고정 주소에 덮어씁니다.
+   19         // status = hsEEROM_Write(EEPROM_ADDR_CONFIGURATION, (uint8_t*)g_rom_cache,
+      sizeof(g_rom_cache));
+   20
+   21         xSemaphoreGiveRecursive(g_data_mutex);
+   22     }
+   23     else
+   24     {
+   25         status = -1; // Mutex Timeout
+   26     }
+   27     return status;
+   28 }
+
+  2. Storage_Interface 모듈 수정 (Storage_Interface.h, Storage_Interface.c)
+
+  이제 Storage_SaveConfiguration 함수는 설정 값 데이터를 인자로 받을 필요 없이, 저장을 시작하라는 '신호'만
+  보내는 역할로 바뀝니다.
+
+  `Storage_Interface.h`
+
+   1 // ... (기존 코드) ...
+   2
+   3 /**
+   4  * @brief [비동기] EEPROM에 시스템 설정 값을 저장하도록 '요청'합니다.
+   5  * @note  이 함수는 데이터 없이 저장하라는 신호만 보냅니다.
+   6  * @retval 0: 성공, 그 외: 실패
+   7  */
+   8 int32_t Storage_TriggerSaveConfiguration(void);
+
+  `Storage_Interface.c`
+
+    1 // ... (기존 코드) ...
+    2
+    3 // Storage_SaveConfiguration 함수를 아래 함수로 대체 또는 수정합니다.
+    4 int32_t Storage_TriggerSaveConfiguration(void)
+    5 {
+    6     if (g_storage_queue_handle == NULL) return -1;
+    7
+    8     StorageCmd_t cmd;
+    9     cmd.data_type = STORAGE_DATA_TYPE_CONFIGURATION;
+   10     // 데이터 페이로드는 보내지 않습니다.
+   11
+   12     if (xQueueSend(g_storage_queue_handle, &cmd, 0) != pdPASS)
+   13     {
+   14         return -3; // 큐 전송 실패
+   15     }
+   16     return 0;
+   17 }
+
+  3. Storage_App 모듈 수정 (Storage_App.c)
+
+  Storage_App_Task는 이제 STORAGE_DATA_TYPE_CONFIGURATION 명령을 받으면, SystemData의 저장 함수를 직접
+  호출합니다.
+
+  `Storage_App.c`
+
+    1 #include "Storage_App.h"
+    2 #include "task.h"
+    3 #include "SystemData.h" // SystemData 모듈을 직접 호출하기 위해 포함
+    4
+    5 // ... (g_storage_queue, g_storage_task_handle 등 변수 선언) ...
+    6 // ... (CreateTask, GetQueueHandle 함수 구현) ...
+    7
+    8 /**
+    9  * @brief StorageApp의 핵심 동작을 수행하는 FreeRTOS 태스크입니다.
+   10  */
+   11 static void Storage_App_Task(void *p_vParam)
+   12 {
+   13     // ... (InitializeTestNumber 함수 호출 등 초기화) ...
+   14
+   15     for(;;)
+   16     {
+   17         StorageCmd_t received_cmd;
+   18         if (xQueueReceive(g_storage_queue, &received_cmd, portMAX_DELAY) == pdPASS)
+   19         {
+   20             switch (received_cmd.data_type)
+   21             {
+   22                 case STORAGE_DATA_TYPE_TEST_RESULT:
+   23                     // ... (기존의 테스트 결과 저장 로직) ...
+   24                     break;
+   25
+   26                 case STORAGE_DATA_TYPE_CONFIGURATION:
+   27                     // --- 수정된 부분 ---
+   28                     // Storage_Task가 직접 SystemData의 저장 함수를 호출합니다.
+   29                     // 이 함수는 느리고 Blocking되지만, 이 태스크는 우선순위가 낮으므로
+      괜찮습니다.
+   30                     SystemData_SaveAllSettingsToROM();
+   31                     break;
+   32
+   33                 default:
+   34                     break;
+   35             }
+   36         }
+   37     }
+   38 }
+   39
+   40 // ... (나머지 함수 구현) ...
+
+  최종 사용 흐름
+
+   1. `Comm_Task` (또는 다른 태스크)
+       * SystemData_Write(...)를 호출하여 RAM 캐시의 내용을 변경합니다.
+       * Storage_TriggerSaveConfiguration()을 호출하여 저장 '신호'를 보냅니다.
+
+   2. `Storage_App_Task`
+       * 큐에서 STORAGE_DATA_TYPE_CONFIGURATION 신호를 받습니다.
+       * SystemData_SaveAllSettingsToROM()을 직접 호출합니다.
+
+   3. `SystemData` 모듈
+       * SystemData_SaveAllSettingsToROM() 함수가 실행되어, 자신의 RAM 캐시(g_rom_cache)를 EEPROM에 쓰는 느린
+         작업을 수행합니다.
+
+  이 방식은 Storage_App이 SystemData에 종속되지만, 원하시는 대로 기존 코드의 구조를 최대한 활용하며
+  동작합니다. 설정 값 로딩 로직은 이전 답변과 동일하게 Storage_LoadConfiguration에서 처리하면 됩니다.
+
+╭──────────────────────────────────────────────────────────────────╮
+│  > EEPROM 저장 기능만 말고 로딩 하는 기능도 추가 해서 제시 해줘  │
+╰──────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. 원하시는 '종속적인' 설계 방식을 유지하면서, 설정 값을 저장하는 기능과 로딩하는 기능을 모두
+  포함한 전체 코드를 다시 제시하고 설명해 드리겠습니다.
+
+  이 설계의 핵심은 다음과 같습니다.
+   * 로딩: 부팅 시 동기적으로(Blocking) 실행되어, 시스템 시작에 필요한 설정 값을 SystemData에 준비시킵니다.
+   * 저장: 동작 중 비동기적으로(Non-Blocking) 요청되어, Storage_App이 SystemData의 함수를 직접 호출하여
+     백그라운드에서 처리합니다.
+
+  ---
+
+  1. SystemData 모듈 (.h / .c)
+
+  Storage 모듈이 설정 값을 읽고 쓸 수 있도록, SystemData는 캐시를 통째로 다루는 함수와 EEPROM에 직접 쓰는
+  함수를 모두 제공합니다.
+
+  `SystemData.h`
+
+    1 #ifndef SYSTEM_DATA_H_
+    2 #define SYSTEM_DATA_H_
+    3
+    4 #include "Storage_Interface.h" // SystemConfig_t를 사용하기 위해 포함
+    5
+    6 // ... (기존 함수 선언들) ...
+    7
+    8 // --- 설정 값 관리용 함수들 ---
+    9 void SystemData_SetAllSettings(const SystemConfig_t *p_config);
+   10 void SystemData_GetAllSettings(SystemConfig_t *p_config);
+   11 int32_t SystemData_SaveAllSettingsToROM(void);
+   12
+   13 #endif /* SYSTEM_DATA_H_ */
+
+  `SystemData.c`
+
+    1 #include "SystemData.h"
+    2 #include "string.h"
+    3 // #include "hsEEPROM_Drv.h"
+    4
+    5 #define EEPROM_ADDR_CONFIGURATION   0x0000
+    6
+    7 // ... (기존 코드) ...
+    8
+    9 void SystemData_SetAllSettings(const SystemConfig_t *p_config)
+   10 {
+   11     if (p_config == NULL) return;
+   12     if (xSemaphoreTakeRecursive(g_data_mutex, ...))
+   13     {
+   14         memcpy(g_rom_cache, p_config, sizeof(SystemConfig_t));
+   15         xSemaphoreGiveRecursive(g_data_mutex);
+   16     }
+   17 }
+   18
+   19 void SystemData_GetAllSettings(SystemConfig_t *p_config)
+   20 {
+   21     if (p_config == NULL) return;
+   22     if (xSemaphoreTakeRecursive(g_data_mutex, ...))
+   23     {
+   24         memcpy(p_config, g_rom_cache, sizeof(SystemConfig_t));
+   25         xSemaphoreGiveRecursive(g_data_mutex);
+   26     }
+   27 }
+   28
+   29 int32_t SystemData_SaveAllSettingsToROM(void)
+   30 {
+   31     int32_t status = 0;
+   32     SystemConfig_t temp_config;
+   33
+   34     // RAM 캐시에 있는 현재 설정 값을 임시 변수로 복사
+   35     SystemData_GetAllSettings(&temp_config);
+   36
+   37     // 실제 EEPROM 쓰기 (느린 작업)
+   38     // status = hsEEROM_Write(EEPROM_ADDR_CONFIGURATION, (uint8_t*)&temp_config,
+      sizeof(SystemConfig_t));
+   39
+   40     return status;
+   41 }
+
+  2. Storage_Interface 모듈 (.h / .c)
+
+  Storage_Interface는 이제 동기식 로딩 함수와 비동기식 저장 요청 함수를 모두 제공합니다.
+
+  `Storage_Interface.h`
+
+    1 #ifndef STORAGE_INTERFACE_H_
+    2 #define STORAGE_INTERFACE_H_
+    3
+    4 #include <stdint.h>
+    5
+    6 // 설정 값 구조체 정의
+    7 typedef struct {
+    8     uint32_t led1_brightness;
+    9     uint32_t led2_brightness;
+   10     uint32_t photodiode_offset;
+   11     uint32_t magic_number; // 유효성 검사용
+   12 } SystemConfig_t;
+   13
+   14 // ... (TestResultData_t, StorageDataType_t 등 다른 정의) ...
+   15
+   16 // --- 함수 선언 ---
+   17 int32_t Storage_Interface_Init(void);
+   18 int32_t Storage_LoadConfiguration(void);
+   19 int32_t Storage_TriggerSaveConfiguration(void);
+   20 int32_t Storage_SaveTestResult(const TestResultData_t *p_result_data);
+   21
+   22 #endif /* STORAGE_INTERFACE_H_ */
+
+  `Storage_Interface.c`
+
+    1 #include "Storage_Interface.h"
+    2 #include "Storage_App.h"
+    3 #include "SystemData.h"
+    4 // #include "hsEEPROM_Drv.h"
+    5
+    6 #define EEPROM_ADDR_CONFIGURATION   0x0000
+    7 #define CONFIG_MAGIC_NUMBER         0x1A2B3C4D
+    8
+    9 // ... (g_storage_queue_handle, Init 함수 등) ...
+   10
+   11 /**
+   12  * @brief [동기] 부팅 시 EEPROM에서 설정 값을 읽어 SystemData 캐시에 로드합니다.
+   13  */
+   14 int32_t Storage_LoadConfiguration(void)
+   15 {
+   16     SystemConfig_t config_from_eeprom;
+   17
+   18     // 1. EEPROM에서 설정 값 블록을 직접 읽어옵니다.
+   19     // hsEEROM_Read(EEPROM_ADDR_CONFIGURATION, (uint8_t*)&config_from_eeprom,
+      sizeof(SystemConfig_t));
+   20
+   21     // 2. 데이터 유효성 확인
+   22     if (config_from_eeprom.magic_number == CONFIG_MAGIC_NUMBER)
+   23     {
+   24         // 3a. 유효하면, SystemData의 RAM 캐시로 로드합니다.
+   25         SystemData_SetAllSettings(&config_from_eeprom);
+   26     }
+   27     else
+   28     {
+   29         // 3b. 유효하지 않으면 (최초 부팅), 기본값을 생성합니다.
+   30         SystemConfig_t default_config = {
+   31             .led1_brightness = 100,
+   32             .photodiode_offset = 0,
+   33             .magic_number = CONFIG_MAGIC_NUMBER
+   34         };
+   35
+   36         // 4. 기본값을 SystemData의 RAM 캐시에 로드합니다.
+   37         SystemData_SetAllSettings(&default_config);
+   38
+   39         // 5. 이 기본값을 다음 부팅을 위해 EEPROM에 저장하도록 '비동기' 요청을 보냅니다.
+   40         Storage_TriggerSaveConfiguration();
+   41     }
+   42     return 0;
+   43 }
+   44
+   45 /**
+   46  * @brief [비동기] EEPROM에 시스템 설정 값을 저장하도록 '신호'를 보냅니다.
+   47  */
+   48 int32_t Storage_TriggerSaveConfiguration(void)
+   49 {
+   50     if (g_storage_queue_handle == NULL) return -1;
+   51
+   52     StorageCmd_t cmd;
+   53     cmd.data_type = STORAGE_DATA_TYPE_CONFIGURATION;
+   54
+   55     if (xQueueSend(g_storage_queue_handle, &cmd, 0) != pdPASS)
+   56     {
+   57         return -3;
+   58     }
+   59     return 0;
+   60 }
+
+  3. Storage_App.c 모듈
+
+  Storage_App_Task는 이제 STORAGE_DATA_TYPE_CONFIGURATION 신호를 받으면 SystemData의 저장 함수를 직접
+  호출합니다.
+
+  `Storage_App.c`
+
+    1 #include "Storage_App.h"
+    2 #include "task.h"
+    3 #include "SystemData.h" // SystemData 모듈을 직접 호출하기 위해 포함
+    4
+    5 // ... (내부 변수 및 CreateTask, GetQueueHandle 함수) ...
+    6
+    7 /**
+    8  * @brief StorageApp의 핵심 동작을 수행하는 FreeRTOS 태스크입니다.
+    9  */
+   10 static void Storage_App_Task(void *p_vParam)
+   11 {
+   12     // ... (테스트 번호 초기화 로직) ...
+   13
+   14     for(;;)
+   15     {
+   16         StorageCmd_t received_cmd;
+   17         if (xQueueReceive(g_storage_queue, &received_cmd, portMAX_DELAY) == pdPASS)
+   18         {
+   19             switch (received_cmd.data_type)
+   20             {
+   21                 case STORAGE_DATA_TYPE_TEST_RESULT:
+   22                     // ... 테스트 결과 저장 로직 ...
+   23                     break;
+   24
+   25                 case STORAGE_DATA_TYPE_CONFIGURATION:
+   26                     // Storage_Task가 직접 SystemData의 저장 함수를 호출합니다.
+   27                     SystemData_SaveAllSettingsToROM();
+   28                     break;
+   29             }
+   30         }
+   31     }
+   32 }
+   33
+   34 // ... (나머지 함수) ...
+
+  최종 사용법 요약
+
+   1. 부팅: User_Main.c의 System_Init()에서 Storage_LoadConfiguration()을 호출합니다. 이 함수는 동기적으로
+      동작하여, 설정 값이 SystemData의 RAM 캐시에 로드된 후에야 다른 초기화가 진행됩니다.
+   2. 설정 변경: Comm_Task 등에서 SystemData_Write()로 RAM 캐시를 변경합니다.
+   3. 저장 요청: Comm_Task에서 Storage_TriggerSaveConfiguration()을 호출하여 저장 신호를 보냅니다.
+   4. 백그라운드 저장: Storage_App_Task가 신호를 받아 SystemData_SaveAllSettingsToROM()을 호출하여 실제
+      EEPROM에 쓰는 느린 작업을 수행합니다.
+
+╭───────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > 아니 아니  storage_app이 "SystemData.h"에 종속 되어 Setting 값을 저장 하고 로딩 하는 기능을 구현   │
+│    하려고 한다고                                                                                      │
+╰───────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 아, 알겠습니다. 제가 이전 답변에서 두 가지 방식을 섞어서 설명드려 혼란을 드린 것 같습니다. 죄송합니다.
+
+  "`Storage_App` 모듈이 `SystemData`에 종속되어, 로딩과 저장을 모두 책임지는 구조"로 다시 정리해서 코드를
+  제시해 드리겠습니다.
+
+  이해하신 내용이 맞습니다. 이 구조에서는 Storage_App.c 파일이 SystemData.h를 포함(#include)하여,
+  SystemData의 함수들을 직접 호출하게 됩니다.
+
+  핵심 설계 설명
+
+  가장 중요한 점은 로딩과 저장의 실행 시점이 다르다는 것입니다.
+
+   1. 로딩 (Loading):
+       * 언제? 시스템 부팅 시, 다른 태스크가 시작되기 전에 단 한 번만 실행되어야 합니다.
+       * 어떻게? Storage_App 모듈이 제공하는 일반 함수(예: Storage_App_LoadInitialSettings)를 System_Init에서
+         동기적(Synchronous)으로 직접 호출합니다. 이 함수는 실행이 끝나야 다음 초기화가 진행됩니다.
+
+   2. 저장 (Saving):
+       * 언제? 시스템 동작 중, 언제든지 요청될 수 있습니다.
+       * 어떻게? Storage_App이 생성한 태스크(`Storage_App_Task`)가 큐(Queue)를 통해 비동기적(Asynchronous)으로
+          요청을 받아 처리합니다.
+
+  이 두 가지를 모두 Storage_App 모듈 안에서 구현한 최종 코드는 다음과 같습니다.
+
+  ---
+
+  1. Storage_App.h (L3 애플리케이션 헤더)
+
+  Storage_App 모듈이 외부에 제공하는 모든 함수와 데이터 타입을 정의합니다.
+
+    1 #ifndef STORAGE_APP_H_
+    2 #define STORAGE_APP_H_
+    3
+    4 #include <stdint.h>
+    5 #include "FreeRTOS.h"
+    6 #include "queue.h"
+    7
+    8 // --- 데이터 타입 정의 ---
+    9
+   10 // 저장할 데이터의 종류
+   11 typedef enum {
+   12     STORAGE_CMD_SAVE_RESULT,
+   13     STORAGE_CMD_SAVE_CONFIG,
+   14 } StorageCmdType_t;
+   15
+   16 // 테스트 결과 구조체
+   17 typedef struct {
+   18    uint32_t test_number;
+   19    // ...
+   20 } TestResultData_t;
+   21
+   22 // 설정 값 구조체
+   23 typedef struct {
+   24     uint32_t led1_brightness;
+   25     uint32_t magic_number;
+   26 } SystemConfig_t;
+   27
+   28 // 큐를 통해 전달될 명령 구조체
+   29 typedef struct {
+   30     StorageCmdType_t cmd_type;
+   31     union {
+   32         TestResultData_t test_result;
+   33     } payload; // 설정 저장은 신호만 보내므로 payload 필요 없음
+   34 } StorageCmd_t;
+   35
+   36
+   37 // --- 함수 선언 ---
+   38
+   39 /**
+   40  * @brief StorageApp의 태스크와 큐를 생성합니다.
+   41  */
+   42 int32_t Storage_App_CreateTask(void);
+   43
+   44 /**
+   45  * @brief [동기] 부팅 시 설정 값을 EEPROM에서 읽어 SystemData에 로드합니다.
+   46  */
+   47 int32_t Storage_App_LoadInitialSettings(void);
+   48
+   49 /**
+   50  * @brief [비동기] 현재 SystemData 캐시의 설정 값을 EEPROM에 저장하도록 요청합니다.
+   51  */
+   52 int32_t Storage_App_TriggerSaveSettings(void);
+   53
+   54 /**
+   55  * @brief [비동기] 테스트 결과를 EEPROM에 저장하도록 요청합니다.
+   56  */
+   57 int32_t Storage_App_SaveTestResult(const TestResultData_t *p_result);
+   58
+   59 #endif /* STORAGE_APP_H_ */
+
+  2. Storage_App.c (L3 애플리케이션 구현)
+
+  로딩과 저장을 모두 책임지는 Storage_App의 전체 구현입니다.
+
+     1 #include "Storage_App.h"
+     2 #include "task.h"
+     3 #include "SystemData.h" // SystemData를 직접 사용하기 위해 포함
+     4
+     5 // --- L1 드라이버 및 설정 값 (가정) ---
+     6 // #include "hsEEPROM_Drv.h"
+     7 #define EEPROM_ADDR_CONFIGURATION   0x0000
+     8 #define CONFIG_MAGIC_NUMBER         0x1A2B3C4D
+     9
+    10 // --- 내부 전용 변수 ---
+    11 static QueueHandle_t g_storage_queue = NULL;
+    12 static TaskHandle_t  g_storage_task_handle = NULL;
+    13 static uint32_t g_current_test_number = 0;
+    14
+    15 // --- 내부 함수 프로토타입 ---
+    16 static void Storage_App_Task(void *p_vParam);
+    17 static void InitializeTestNumber(void);
+    18
+    19
+    20 // --- 외부 공개 함수 ---
+    21
+    22 int32_t Storage_App_CreateTask(void)
+    23 {
+    24     g_storage_queue = xQueueCreate(5, sizeof(StorageCmd_t));
+    25     if (g_storage_queue == NULL) return -1;
+    26
+    27     return xTaskCreate(Storage_App_Task, "StorageApp", 256, NULL, tskIDLE_PRIORITY + 1,
+       &g_storage_task_handle) == pdPASS ? 0 : -1;
+    28 }
+    29
+    30 int32_t Storage_App_LoadInitialSettings(void)
+    31 {
+    32     SystemConfig_t config_from_eeprom;
+    33
+    34     // 1. EEPROM에서 설정 값을 직접 읽어옵니다.
+    35     // hsEEROM_Read(EEPROM_ADDR_CONFIGURATION, (uint8_t*)&config_from_eeprom,
+       sizeof(SystemConfig_t));
+    36
+    37     // 2. 데이터 유효성 확인
+    38     if (config_from_eeprom.magic_number == CONFIG_MAGIC_NUMBER)
+    39     {
+    40         // 3a. 유효하면, SystemData의 RAM 캐시로 로드합니다.
+    41         SystemData_SetAllSettings(&config_from_eeprom);
+    42     }
+    43     else
+    44     {
+    45         // 3b. 유효하지 않으면 (최초 부팅), 기본값을 생성합니다.
+    46         SystemConfig_t default_config = { .led1_brightness = 100, .magic_number =
+       CONFIG_MAGIC_NUMBER };
+    47
+    48         // 4. 기본값을 SystemData의 RAM 캐시에 로드합니다.
+    49         SystemData_SetAllSettings(&default_config);
+    50
+    51         // 5. 이 기본값을 다음 부팅을 위해 EEPROM에 저장하도록 '비동기' 요청을 보냅니다.
+    52         Storage_App_TriggerSaveSettings();
+    53     }
+    54     return 0;
+    55 }
+    56
+    57 int32_t Storage_App_TriggerSaveSettings(void)
+    58 {
+    59     if (g_storage_queue == NULL) return -1;
+    60     StorageCmd_t cmd = { .cmd_type = STORAGE_CMD_SAVE_CONFIG };
+    61     return xQueueSend(g_storage_queue, &cmd, 0) == pdPASS ? 0 : -1;
+    62 }
+    63
+    64 int32_t Storage_App_SaveTestResult(const TestResultData_t *p_result)
+    65 {
+    66     if (g_storage_queue == NULL || p_result == NULL) return -1;
+    67     StorageCmd_t cmd = { .cmd_type = STORAGE_CMD_SAVE_RESULT };
+    68     cmd.payload.test_result = *p_result;
+    69     return xQueueSend(g_storage_queue, &cmd, 0) == pdPASS ? 0 : -1;
+    70 }
+    71
+    72
+    73 // --- 태스크 및 내부 로직 ---
+    74
+    75 static void Storage_App_Task(void *p_vParam)
+    76 {
+    77     InitializeTestNumber();
+    78
+    79     for(;;)
+    80     {
+    81         StorageCmd_t received_cmd;
+    82         if (xQueueReceive(g_storage_queue, &received_cmd, portMAX_DELAY) == pdPASS)
+    83         {
+    84             switch (received_cmd.cmd_type)
+    85             {
+    86                 case STORAGE_CMD_SAVE_CONFIG:
+    87                     // Storage_Task가 직접 SystemData의 저장 함수를 호출합니다.
+    88                     SystemData_SaveAllSettingsToROM();
+    89                     break;
+    90
+    91                 case STORAGE_CMD_SAVE_RESULT:
+    92                     g_current_test_number++;
+    93                     TestResultData_t result_to_save = received_cmd.payload.test_result;
+    94                     result_to_save.test_number = g_current_test_number;
+    95                     // hsEEROM_Write(..., (uint8_t*)&result_to_save, ...);
+    96                     break;
+    97             }
+    98         }
+    99     }
+   100 }
+   101
+   102 static void InitializeTestNumber(void)
+   103 {
+   104     // 부팅 시 EEPROM을 스캔하여 마지막 테스트 번호를 찾아 g_current_test_number를 초기화
+   105     g_current_test_number = 0;
+   106 }
+
+  최종 사용법 요약
+
+   1. 초기화 (`User_Main.c`의 `System_Init`):
+
+   1     SystemData_Init();
+   2     Storage_App_CreateTask();
+   3     Storage_App_LoadInitialSettings(); // 동기 로딩 실행
+   4     // ... 다른 모듈 초기화 ...
+
+   2. 설정 저장 (예: `Comm_Task`):
+
+   1     // 1. RAM 캐시 변경
+   2     SystemData_Write(IDDD_DBA_REG_ROM_LED1, new_value);
+   3     // 2. 비동기 저장 요청
+   4     Storage_App_TriggerSaveSettings();
+
+  이제 Storage_App 모듈이 SystemData를 사용하여 로딩과 저장을 모두 책임지는 구조가 완성되었습니다. 이
+  구조에서는 Storage_Interface라는 중간 계층이 필요 없으며, 다른 모듈이 Storage_App.h를 직접 포함하여
+  사용하는 더 단순한(하지만 더 종속적인) 형태가 됩니다.
+
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > SystemData.c의 SystemData_LoadAllSettingsFromROM()과 SystemData_SaveAllSettingsToROM()을 이용해   │
+│    Storage_app에서는 단순하게 전체 로딩과 전체 저장만 구현 하게 만들거라고                           │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. 이제 전체적인 구조가 명확해졌습니다.
+
+  "SystemData 모듈이 설정 값의 로딩/저장 실제 로직을 모두 책임지고, Storage_App은 그저 그 함수들을 호출하는
+  역할만 한다"
+
+  이 구조로 최종 코드를 다시 작성해 드리겠습니다. 이 방식은 설정(Configuration)과 관련된 모든 코드를
+  SystemData.c 안에 완벽하게 캡슐화하는 장점이 있습니다.
+
+  ---
+
+  1. SystemData 모듈 (.h / .c)
+
+  SystemData가 이제 설정 값의 RAM 캐시뿐만 아니라, EEPROM 물리 계층과의 통신까지 직접 책임집니다.
+
+  `SystemData.h`
+
+    1 #ifndef SYSTEM_DATA_H_
+    2 #define SYSTEM_DATA_H_
+    3
+    4 #include <stdint.h>
+    5
+    6 // --- 함수 선언 ---
+    7 void SystemData_Init(void);
+    8
+    9 // [동기] 부팅 시 EEPROM에서 설정 값을 읽어 SystemData의 RAM 캐시로 로드합니다.
+   10 int32_t SystemData_LoadAllSettingsFromROM(void);
+   11
+   12 // [동기] SystemData의 현재 RAM 캐시 내용을 EEPROM에 저장합니다. (느리고 Blocking될 수 있음)
+   13 int32_t SystemData_SaveAllSettingsToROM(void);
+   14
+   15 // 개별 설정 값을 읽고 쓰는 함수들 (RAM 캐시에만 접근하므로 빠름)
+   16 int32_t SystemData_Read(uint16_t address, uint32_t *p_dwData);
+   17 int32_t SystemData_Write(uint16_t address, uint32_t dwData);
+   18
+   19 #endif /* SYSTEM_DATA_H_ */
+
+  `SystemData.c`
+
+    1 #include "SystemData.h"
+    2 #include "string.h"
+    3 #include "Storage_Interface.h" // SystemConfig_t 구조체를 알기 위해 포함
+    4
+    5 // --- L1 드라이버 및 설정 값 (가정) ---
+    6 // #include "hsEEPROM_Drv.h"
+    7 #define EEPROM_ADDR_CONFIGURATION   0x0000
+    8 #define CONFIG_MAGIC_NUMBER         0x1A2B3C4D
+    9
+   10 // --- 내부 변수 ---
+   11 static SemaphoreHandle_t g_data_mutex = NULL;
+   12 static uint32_t g_rom_cache[...]; // 실제 크기에 맞게 정의
+   13 // ...
+   14
+   15 // --- 함수 구현 ---
+   16
+   17 void SystemData_Init(void)
+   18 {
+   19     if (g_data_mutex == NULL) g_data_mutex = xSemaphoreCreateRecursiveMutex();
+   20 }
+   21
+   22 int32_t SystemData_LoadAllSettingsFromROM(void)
+   23 {
+   24     SystemConfig_t config_from_eeprom;
+   25     int32_t status = 0;
+   26
+   27     // 1. EEPROM에서 설정 값 블록을 직접 읽어옵니다.
+   28     // status = hsEEROM_Read(EEPROM_ADDR_CONFIGURATION, (uint8_t*)&config_from_eeprom,
+      sizeof(SystemConfig_t));
+   29     // if (status != 0) return status; // 읽기 실패
+   30
+   31     // 2. 데이터 유효성 확인
+   32     if (config_from_eeprom.magic_number == CONFIG_MAGIC_NUMBER)
+   33     {
+   34         // 3a. 유효하면, 읽어온 데이터를 자신의 RAM 캐시(g_rom_cache)로 복사합니다.
+   35         if (xSemaphoreTakeRecursive(g_data_mutex, ...))
+   36         {
+   37             memcpy(g_rom_cache, &config_from_eeprom, sizeof(SystemConfig_t));
+   38             xSemaphoreGiveRecursive(g_data_mutex);
+   39         }
+   40     }
+   41     else
+   42     {
+   43         // 3b. 유효하지 않으면 (최초 부팅), 기본값을 생성합니다.
+   44         SystemConfig_t default_config = { .led1_brightness = 100, .magic_number =
+      CONFIG_MAGIC_NUMBER };
+   45
+   46         // 4. 기본값을 자신의 RAM 캐시에 먼저 복사합니다.
+   47         if (xSemaphoreTakeRecursive(g_data_mutex, ...))
+   48         {
+   49             memcpy(g_rom_cache, &default_config, sizeof(SystemConfig_t));
+   50             xSemaphoreGiveRecursive(g_data_mutex);
+   51         }
+   52
+   53         // 5. 이 기본값을 다음 부팅을 위해 EEPROM에 다시 저장합니다.
+   54         status = SystemData_SaveAllSettingsToROM();
+   55     }
+   56     return status;
+   57 }
+   58
+   59 int32_t SystemData_SaveAllSettingsToROM(void)
+   60 {
+   61     int32_t status = 0;
+   62     SystemConfig_t temp_config;
+   63
+   64     // 뮤텍스를 잠그고, 현재 RAM 캐시 내용을 임시 변수로 복사
+   65     if (xSemaphoreTakeRecursive(g_data_mutex, ...))
+   66     {
+   67         memcpy(&temp_config, g_rom_cache, sizeof(SystemConfig_t));
+   68         xSemaphoreGiveRecursive(g_data_mutex);
+   69
+   70         // 실제 EEPROM 쓰기 (느린 작업)
+   71         // status = hsEEROM_Write(EEPROM_ADDR_CONFIGURATION, (uint8_t*)&temp_config,
+      sizeof(SystemConfig_t));
+   72     }
+   73     else
+   74     {
+   75         status = -1; // Mutex Timeout
+   76     }
+   77     return status;
+   78 }
+   79
+   80 // ... Read, Write 함수 구현 ...
+
+  2. Storage_App 모듈 (.h / .c)
+
+  Storage_App은 이제 SystemData의 함수를 호출하는 역할만 하므로 매우 단순해집니다. 하지만 테스트 결과
+  저장이라는 고유의 기능이 여전히 남아있으므로, 모듈 자체가 불필요한 것은 아닙니다.
+
+  `Storage_App.h`
+
+    1 #ifndef STORAGE_APP_H_
+    2 #define STORAGE_APP_H_
+    3
+    4 // ... (기존의 데이터 타입 정의는 그대로 사용) ...
+    5
+    6 // --- 함수 선언 ---
+    7 int32_t Storage_App_CreateTask(void);
+    8
+    9 // [동기] 부팅 시 설정 값 로딩을 SystemData에 위임
+   10 int32_t Storage_App_LoadInitialSettings(void);
+   11
+   12 // [비동기] 설정 값 저장을 요청하는 신호 전송
+   13 int32_t Storage_App_TriggerSaveSettings(void);
+   14
+   15 // [비동기] 테스트 결과 저장을 요청
+   16 int32_t Storage_App_SaveTestResult(const TestResultData_t *p_result);
+   17
+   18 #endif /* STORAGE_APP_H_ */
+
+  `Storage_App.c`
+
+    1 #include "Storage_App.h"
+    2 #include "task.h"
+    3 #include "SystemData.h" // SystemData 모듈을 직접 호출하기 위해 포함
+    4
+    5 // ... (내부 변수 및 CreateTask, SaveTestResult 함수 구현은 이전과 유사) ...
+    6
+    7 /**
+    8  * @brief [동기] 부팅 시 설정 값 로딩을 SystemData에 위임합니다.
+    9  */
+   10 int32_t Storage_App_LoadInitialSettings(void)
+   11 {
+   12     // 실제 로딩 로직은 모두 SystemData가 담당합니다.
+   13     return SystemData_LoadAllSettingsFromROM();
+   14 }
+   15
+   16 /**
+   17  * @brief [비동기] 설정 값 저장을 요청하는 신호를 큐에 보냅니다.
+   18  */
+   19 int32_t Storage_App_TriggerSaveSettings(void)
+   20 {
+   21     if (g_storage_queue == NULL) return -1;
+   22     StorageCmd_t cmd = { .cmd_type = STORAGE_CMD_SAVE_CONFIG };
+   23     return xQueueSend(g_storage_queue, &cmd, 0) == pdPASS ? 0 : -1;
+   24 }
+   25
+   26
+   27 /**
+   28  * @brief StorageApp의 핵심 동작을 수행하는 FreeRTOS 태스크입니다.
+   29  */
+   30 static void Storage_App_Task(void *p_vParam)
+   31 {
+   32     // ... (테스트 번호 초기화) ...
+   33
+   34     for(;;)
+   35     {
+   36         StorageCmd_t received_cmd;
+   37         if (xQueueReceive(g_storage_queue, &received_cmd, portMAX_DELAY) == pdPASS)
+   38         {
+   39             switch (received_cmd.cmd_type)
+   40             {
+   41                 case STORAGE_CMD_SAVE_CONFIG:
+   42                     // 설정 저장 요청이 오면, SystemData의 저장 함수를 직접 호출합니다.
+   43                     SystemData_SaveAllSettingsToROM();
+   44                     break;
+   45
+   46                 case STORAGE_CMD_SAVE_RESULT:
+   47                     // 테스트 결과 저장은 Storage_App이 계속 책임집니다.
+   48                     // ...
+   49                     break;
+   50             }
+   51         }
+   52     }
+   53 }
+
+  최종 요약
+
+   * `SystemData`: 이제 명실상부한 '설정 값 관리자'가 되었습니다. RAM 캐시 관리, EEPROM 로딩/저장, 기본값
+     처리까지 모두 책임집니다.
+   * `Storage_App`: '백그라운드 작업 스케줄러' 역할을 합니다. 설정 저장 요청이 오면 SystemData에 작업을
+     위임하고, 테스트 결과 저장 요청이 오면 직접 처리합니다.
+
+  이 구조는 책임과 역할이 매우 명확하게 분리된 좋은 설계입니다.
+
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > typedef enum                                                                                             │
+│    {                                                                                                        │
+│      STORAGE_DATA_TYPE_TEST_RESULT,        //단일 테스트 결과 전체 레코드, 검사가 끝날 때마다 이 타입으로   │
+│    저장 요청, 데이터는 보통 EEPROM의 순차적인 공간에 계속 누적                                              │
+│      STORAGE_CMD_SAVE_CONFIG,      //시스템의 모든 설정 및 보정 값 블록, 통신을 통해 설정이 변경, 변경된    │
+│    내용,한 번에 저장하기 위해 이 타입으로 요청, 데이터는 보통 EEPROM의 고정된 특정 영역에 덮어씁            │
+│      STORAGE_CMD_SAVE_RESULT                                                                                │
+│      STORAGE_DATA_TYPE_SYSTEM_LOG,         //시스템의 중요 이벤트나 에러 로그, 치명적인 에러가 발생했거나,  │
+│    중요한 상태 변경, 기록을 남기기 위해 사용                                                                │
+│      STORAGE_DATA_TYPE_MAX                                                                                  │
+│                                                                                                             │
+│    }StorageDataType_t;                                                                                      │
+│    이렇게 수정 되야 하지?                                                                                   │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, enum을 더 명확하게 다듬으려는 좋은 시도입니다. 제안해주신 내용을 보니, 저장할 데이터의 종류와 실제
+  명령을 구분하시려는 의도로 보입니다.
+
+  검토 결과, 몇 가지 수정하면 더 명확하고 통일성 있는 코드가 될 것 같습니다.
+
+  문제점 검토
+
+   1. 이름 규칙 혼용: STORAGE_DATA_TYPE_* 과 STORAGE_CMD_* 라는 두 가지 이름 규칙이 섞여있어, enum의 역할이
+      모호해 보일 수 있습니다.
+   2. 중복된 정의: STORAGE_DATA_TYPE_TEST_RESULT와 STORAGE_CMD_SAVE_RESULT는 사실상 '테스트 결과 저장'이라는
+      동일한 작업을 의미하므로 중복되었습니다.
+   3. 구문 오류: STORAGE_CMD_SAVE_RESULT 뒤에 쉼표(,)가 빠져있어 컴파일 에러가 발생합니다.
+
+  수정 제안 코드
+
+  이러한 점들을 개선하여, Storage_App에 내리는 명령(Command)의 종류를 정의하는 형태로 enum의 이름과 내용을
+  아래와 같이 통일하는 것을 추천합니다.
+
+  `Storage_App.h`
+
+    1 /**
+    2  * @brief Storage_App 태스크에 내릴 명령의 종류를 정의하는 열거형
+    3  */
+    4 typedef enum
+    5 {
+    6     /**
+    7      * @brief 단일 테스트 결과를 저장하라는 명령.
+    8      *        payload에 TestResultData_t 구조체가 함께 전달됩니다.
+    9      */
+   10     STORAGE_CMD_SAVE_TEST_RESULT,
+   11
+   12     /**
+   13      * @brief 현재 SystemData의 설정 값을 EEPROM에 저장하라는 명령.
+   14      *        이 명령은 데이터(payload) 없이, 저장하라는 신호 역할만 합니다.
+   15      */
+   16     STORAGE_CMD_SAVE_CONFIG,
+   17
+   18     /**
+   19      * @brief 단일 시스템 로그를 저장하라는 명령.
+   20      *        필요시 payload에 SystemLog_t 구조체를 담아 전달할 수 있습니다.
+   21      */
+   22     STORAGE_CMD_SAVE_SYSTEM_LOG,
+   23
+   24     STORAGE_CMD_MAX // 전체 명령의 개수를 나타내는 용도
+   25
+   26 } StorageCmdType_t; // 이름도 '데이터 타입'이 아닌 '명령 타입'으로 변경
+   27
+   28 // 큐를 통해 전달될 명령 구조체
+   29 typedef struct {
+   30     StorageCmdType_t cmd_type; // 위에서 정의한 명령 타입
+   31     union {
+   32         TestResultData_t test_result;
+   33         // SystemLog_t      system_log;
+   34     } payload;
+   35 } StorageCmd_t;
+
+  설명
+
+   1. 이름 통일: 모든 항목의 시작을 STORAGE_CMD_로 통일하여, 이 enum이 Storage_App에 내리는 '명령의 종류'를
+      정의한다는 것을 명확히 했습니다.
+   2. enum 이름 변경: StorageDataType_t -> StorageCmdType_t로 변경하여, '데이터의 종류'가 아닌 '명령의 종류'를
+      정의하는 열거형임을 이름만 보고도 알 수 있게 했습니다.
+   3. 중복 제거: _TEST_RESULT에 대한 정의를 하나로 통합하여 혼동의 여지를 없앴습니다.
+
+  이렇게 수정하면, Storage_App_Task의 switch 문이 "어떤 종류의 명령을 처리할까?" 라는 관점으로 코드를
+  작성하게 되어 역할이 훨씬 더 명확해집니다.
+
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > 아니 아니 설정 값을 저장과 로딩 두가지로 나눌 거야 typedef enum                                          │
+│    {                                                                                                        │
+│      STORAGE_DATA_TYPE_TEST_RESULT,        //단일 테스트 결과 전체 레코드, 검사가 끝날 때마다 이 타입으로   │
+│    저장 요청, 데이터는 보통 EEPROM의 순차적인 공간에 계속 누적                                              │
+│      STORAGE_CMD_SAVE_SETING,      //시스템의 모든 설정 및 보정 값 블록, 통신을 통해 설정이 변경, 변경된    │
+│    내용,한 번에 저장하기 위해 이 타입으로 요청, 데이터는 보통 EEPROM의 고정된 특정 영역에 덮어씁            │
+│      STORAGE_CMD_LOAD_SETING                                                                                │
+│      STORAGE_DATA_TYPE_SYSTEM_LOG,         //시스템의 중요 이벤트나 에러 로그, 치명적인 에러가 발생했거나,  │
+│    중요한 상태 변경, 기록을 남기기 위해 사용                                                                │
+│      STORAGE_DATA_TYPE_MAX                                                                                  │
+│                                                                                                             │
+│    }StorageDataType_t;                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 설정 값의 저장과 로딩을 명확히 나누려는 의도는 잘 알겠습니다.
+
+  하지만 여기서 매우 중요한 아키텍처적 문제가 발생합니다. 결론부터 말씀드리면, 로딩(`LOAD`)은 저장(`SAVE`)과
+   같은 비동기 명령(Asynchronous Command)으로 처리할 수 없습니다.
+
+  왜 로딩(LOAD)은 큐(Queue)로 처리하면 안 되는가?
+
+   1. 실행 시점의 문제:
+       * 로딩(Loading): 시스템이 부팅될 때, 다른 모든 기능이 시작되기 전에 단 한 번만 실행되어야 합니다.
+         SystemControl을 포함한 모든 모듈은 로딩이 완료되어 설정 값이 준비될 때까지 기다려야
+         합니다(Synchronous).
+       * 저장(Saving): 시스템이 동작하는 중, 언제든지 요청될 수 있으며 백그라운드에서 처리되면 됩니다. 다른
+         모듈은 저장이 끝날 때까지 기다릴 필요가 없습니다(Asynchronous).
+
+   2. 기술적인 문제:
+       * Storage_App_Task는 FreeRTOS의 스케줄러가 시작된 후에야 큐에서 명령을 꺼내올 수 있습니다.
+       * 하지만 로딩은 스케줄러가 시작되기 전인 System_Init 과정에서 완료되어야 합니다.
+       * 따라서 System_Init에서 Storage_App_Task의 큐로 STORAGE_CMD_LOAD_SETING 명령을 보낼 수는 있지만,
+         Storage_App_Task는 아직 실행되고 있지 않으므로 이 명령을 처리할 수 없고, System_Init은 로딩이
+         완료되기를 무한정 기다리게 되어 시스템이 부팅되지 않는 심각한 문제가 발생합니다.
+
+  올바른 해결책: 두 가지 다른 방식의 함수 제공
+
+  이 문제를 해결하기 위한 올바른 방법은, Storage_App 모듈이 두 가지 종류의 함수를 모두 제공하는 것입니다.
+
+   1. 동기식 로딩 함수 (Synchronous Loading Function):
+       * int32_t Storage_App_LoadInitialSettings(void); 와 같은 일반 함수입니다.
+       * 이 함수는 System_Init에서 직접 호출됩니다.
+       * 호출 즉시 EEPROM을 읽고 SystemData를 채우는 모든 작업을 끝낸 후에야 리턴합니다.
+
+   2. 비동기식 저장 명령 (Asynchronous Saving Command):
+       * STORAGE_CMD_SAVE_CONFIG 와 같은 enum 값입니다.
+       * 이것은 Storage_App_Task의 큐(Queue)를 통해 전달되어 백그라운드에서 처리됩니다.
+
+  최종 수정 제안 코드
+
+  따라서, StorageDataType_t (또는 StorageCmdType_t) enum은 비동기 태스크가 처리할 명령들만 포함해야 합니다.
+  로딩은 여기에 포함되어서는 안 됩니다.
+
+  아래는 이 원칙에 따라 최종적으로 정리된 enum의 모습입니다.
+
+  `Storage_App.h`
+
+    1 /**
+    2  * @brief Storage_App 태스크에 내릴 비동기 명령의 종류를 정의하는 열거형
+    3  */
+    4 typedef enum
+    5 {
+    6     /**
+    7      * @brief 단일 테스트 결과를 저장하라는 명령.
+    8      */
+    9     STORAGE_CMD_SAVE_TEST_RESULT,
+   10
+   11     /**
+   12      * @brief 현재 SystemData의 설정 값을 EEPROM에 저장하라는 명령.
+   13      */
+   14     STORAGE_CMD_SAVE_SETTINGS, // 'SETING' -> 'SETTINGS' 오타 수정
+   15
+   16     /**
+   17      * @brief 단일 시스템 로그를 저장하라는 명령.
+   18      */
+   19     STORAGE_CMD_SAVE_SYSTEM_LOG,
+   20
+   21     STORAGE_CMD_MAX
+   22
+   23 } StorageCmdType_t;
+
+  결론:
+  STORAGE_CMD_LOAD_SETING을 enum에 추가하는 대신, 별도의 동기 함수인 Storage_App_LoadInitialSettings()를
+  사용하셔야 시스템이 올바르게 부팅되고 동작할 수 있습니다.
+
+╭───────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > 부팅 중에 로딩은 SystemData.c의 SystemData_LoadAllSettingsFromROM() 호출 해야 한다는거지?  │
+╰───────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 정확하게 맞습니다. 완벽하게 이해하셨습니다.
+
+  부팅 과정 중, 시스템의 다른 기능들이 설정 값을 필요로 하기 전에, System_Init()과 같은 초기화 함수에서
+  SystemData.c에 있는 SystemData_LoadAllSettingsFromROM() 함수를 직접, 그리고 동기적으로 호출해야 합니다.
+
+  최종 초기화 흐름 예시
+
+  `User_Main.c`
+
+    1 #include "SystemData.h"
+    2 #include "Storage_App.h"
+    3 #include "Display_App.h" // 예시
+    4 // ... 기타 필요한 모듈 헤더 ...
+    5
+    6 /**
+    7  * @brief 모든 소프트웨어 모듈을 초기화하는 시스템 최상위 초기화 함수
+    8  */
+    9 void System_Init(void)
+   10 {
+   11     // 1. 데이터 관리 모듈의 기본 초기화 (Mutex 생성 등)
+   12     SystemData_Init();
+   13
+   14     // 2. [핵심] EEPROM에서 설정 값을 읽어 SystemData의 RAM 캐시로 로드합니다.
+   15     //    이 함수가 완료되어야 다른 모듈들이 올바른 설정 값을 사용할 수 있습니다.
+   16     SystemData_LoadAllSettingsFromROM();
+   17
+   18     // 3. 백그라운드 작업을 수행할 태스크들을 생성합니다.
+   19     Storage_App_CreateTask();
+   20     Display_App_CreateTask(); // 예시
+   21     Input_App_CreateTask();   // 예시
+   22     // ... 다른 App들의 CreateTask 호출 ...
+   23
+   24     // 이제 모든 모듈은 SystemData_Read()를 통해
+   25     // 로드된 설정 값을 안전하게 사용할 수 있습니다.
+   26 }
+   27
+   28 void User_Main(void)
+   29 {
+   30     // 1. 시스템의 모든 소프트웨어 모듈을 초기화합니다.
+   31     System_Init();
+   32
+   33     // 2. 이 함수가 반환된 후, main.c에서 FreeRTOS 스케줄러(osKernelStart)가 시작됩니다.
+   34 }
+
+  이 순서가 바로 우리가 함께 논의하며 설계한, 안정적이고 체계적인 시스템의 초기화 방법입니다.
+
+╭────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > 그럼 설정 하다가 g_rom_cache[] 값을 무시 하고 EEPROM의 데이터를 다시 불러 오고 싶은면 어떻게 하지?  │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 아주 좋은 질문입니다. "설정 변경을 취소하고 마지막으로 저장된 상태로 되돌리기" 기능은 매우 실용적이고
+  중요한 기능입니다.
+
+  이 기능은 SystemData 모듈에 "EEPROM에서 설정 다시 읽어오기" 함수를 만들어 해결할 수 있습니다. 부팅 시에
+  호출했던 SystemData_LoadAllSettingsFromROM() 함수를 그대로 다시 호출하면 됩니다.
+
+  동작 원리
+
+   1. 사용자가 통신(SDSCP) 등을 통해 설정 값을 변경하면, Comm_Task는 SystemData_Write()를 호출합니다. 이 변경은
+       오직 RAM에 있는 `g_rom_cache`에만 적용됩니다. 아직 EEPROM에는 쓰이지 않았습니다.
+
+   2. 이 상태에서 사용자가 "취소" 명령을 보내거나, 타임아웃 등으로 변경을 되돌리고 싶을 때, Comm_Task는
+      SystemData_LoadAllSettingsFromROM() 함수를 다시 호출합니다.
+
+   3. SystemData_LoadAllSettingsFromROM() 함수는 이전에 설계했던 대로 다음과 같이 동작합니다.
+       * 물리적인 EEPROM에서 설정 값을 다시 읽어옵니다.
+       * 읽어온 데이터가 유효한지 확인합니다.
+       * 유효하다면, 그 내용을 RAM에 있는 g_rom_cache에 통째로 덮어씁니다.
+
+  결과적으로, `g_rom_cache`에 임시로 변경되었던 모든 내용이 사라지고, EEPROM에 마지막으로 저장되어 있던
+  값으로 원상 복구됩니다.
+
+  사용 예시 코드
+
+  Comm_Task와 같은 곳에서 아래와 같이 사용할 수 있습니다.
+
+    1 #include "SystemData.h"
+    2
+    3 // 외부로부터 "설정 변경" 명령을 받았을 때
+    4 void HandleSettingChange(uint16_t address, uint32_t value)
+    5 {
+    6     // 1. RAM 캐시의 값을 변경합니다.
+    7     SystemData_Write(address, value);
+    8     // 이 시점에서는 아직 EEPROM에 저장되지 않았습니다.
+    9 }
+   10
+   11 // 외부로부터 "변경 사항 저장" 명령을 받았을 때
+   12 void HandleSettingSave(void)
+   13 {
+   14     // 2. 백그라운드 저장을 요청합니다.
+   15     Storage_App_TriggerSaveSettings();
+   16 }
+   17
+   18 // 외부로부터 "변경 사항 취소" 명령을 받았을 때
+   19 void HandleSettingCancel(void)
+   20 {
+   21     // 3. EEPROM에서 마지막 저장 값을 다시 읽어와 RAM 캐시를 덮어씁니다.
+   22     //    이것으로 저장하지 않은 모든 변경 사항이 취소됩니다.
+   23     SystemData_LoadAllSettingsFromROM();
+   24 }
+
+  이처럼, SystemData_LoadAllSettingsFromROM() 함수를 "초기 로딩"과 "변경 취소"라는 두 가지 목적으로 재사용할
+   수 있습니다. 이 함수가 바로 원하시는 "EEPROM 데이터 다시 불러오기" 기능을 완벽하게 수행합니다.
+
+╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > 음 저장 할 때만 Storage_app에서 SystemData_SaveAllSettingsToROM()호출 해서 저장 하고 로딩은   │
+│    Com_app에서 SystemData_LoadAllSettingsFromROM()  직접 호출 할라는 거지                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 거의 다 맞습니다! 정확한 역할 분담을 위해 마지막으로 한 가지만 더 명확히 하면 완벽합니다.
+
+  말씀하신 내용을 두 부분으로 나누어 확인해 보겠습니다.
+
+  1. 저장 (Save)
+
+  > 저장 할 때만 Storage_app에서 SystemData_SaveAllSettingsToROM()호출 해서 저장 하고
+
+  네, 이 부분은 100% 정확하게 이해하셨습니다.
+   * Comm_Task 같은 다른 태스크는 Storage_App_TriggerSaveSettings()를 호출해서 저장 '신호'만 보냅니다.
+   * 신호를 받은 Storage_App의 백그라운드 태스크가 SystemData_SaveAllSettingsToROM()을 직접 호출하여, 느린
+     EEPROM 쓰기 작업을 안전하게 처리합니다.
+
+  2. 로딩 (Load)
+
+  > 로딩은 Com_app에서 SystemData_LoadAllSettingsFromROM() 직접 호출 할라는 거지
+
+  이 부분은 "반은 맞고, 더 중요한 부분이 추가되어야 합니다."
+
+   * 맞는 부분: Comm_Task가 "설정 변경 취소" 같은 기능을 위해 SystemData_LoadAllSettingsFromROM()을 직접
+     호출하는 것은 좋은 활용법입니다.
+
+   * 더 중요한 부분 (필수!):
+      가장 중요하고 반드시 필요한 로딩은 Comm_Task가 아니라, 시스템이 부팅될 때 `User_Main.c`의
+  `System_Init()` 함수에서 단 한 번 호출되어야 합니다.
+
+  이유:
+  만약 부팅 시에 로딩을 하지 않으면, SystemData의 설정 값 캐시는 비어있거나 기본값으로만 채워져 있습니다. 이
+   상태에서 Display_Task, Input_Task 등 다른 모든 태스크들이 실행을 시작하면, EEPROM에 저장된 실제 설정 값이
+   아닌 엉뚱한 값으로 동작하게 됩니다.
+
+  따라서, 모든 태스크가 정상적으로 동작을 시작하기 전에, System_Init()에서
+  SystemData_LoadAllSettingsFromROM()을 먼저 호출하여 올바른 설정 값을 RAM으로 가져와야 합니다.
+
+  최종 요약
+
+   * 저장: Storage_App이 SystemData의 저장 함수를 호출. (정확합니다)
+   * 로딩:
+       1. (필수) 부팅 시: System_Init이 SystemData의 로딩 함수를 직접 호출하여 시스템을 초기화합니다.
+       2. (선택) 동작 중: Comm_Task가 '변경 취소' 등의 기능을 위해 SystemData의 로딩 함수를 직접 호출할 수
+          있습니다.
+
+  이렇게 이해하시면 우리가 함께 설계한 전체 아키텍처를 완벽하게 파악하신 것입니다.
+

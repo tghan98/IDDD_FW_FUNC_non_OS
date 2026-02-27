@@ -1,0 +1,1147 @@
+
+╭─────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > Analysis_Task를 별도로 둘 필요가 있어? SequenceManager_Task에 포함 시키는 것은 문제가 있는건가?  │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 매우 중요한 아키텍처 질문입니다. 결론부터 말씀드리면, Analysis_Task를 별도로 두는 것이 훨씬 안정적이고
+  확장성 있는 설계이며, SequenceManager_Task에 포함시키는 것은 몇 가지 잠재적인 문제를 일으킬 수 있습니다.
+
+  가장 큰 이유는 '블로킹(Blocking) 동작'과 '태스크의 단일 책임 원칙' 때문입니다.
+
+  Analysis_Task를 SequenceManager_Task에 포함시킬 때의 문제점
+
+   1. 시스템 응답성 저하 (블로킹 문제)
+       * Analysis_Task가 수행하는 '형광 측정 및 데이터 분석' 과정은 상대적으로 시간이 오래 걸리는 작업일
+         가능성이 높습니다. (예: 수백 ms ~ 수 초)
+       * 만약 이 로직이 SequenceManager_Task 안에 있다면, 분석이 진행되는 동안 SequenceManager_Task는 다른
+         어떤 일도 처리하지 못하고 '얼어붙게(block)' 됩니다.
+       * 문제 상황 예시: 분석이 3초 걸린다고 가정해 봅시다. 분석 시작 1초 후 사용자가 '검사 중단' 버튼을
+         누르거나, 시스템에서 치명적인 오류를 감지해도 SequenceManager_Task는 2초 동안 분석을 마저 끝낼 때까지
+          아무런 반응을 할 수 없습니다.
+
+   2. 단일 책임 원칙 위배
+       * SequenceManager_Task의 역할은 '검사 과정의 순서를 관리하는 것' (상태를 전환하고, 다른 태스크에게
+         명령을 내리는 감독관)입니다.
+       * Analysis_Task의 역할은 '실제 데이터를 측정하고 계산하는 것' (복잡한 연산을 수행하는 전문가)입니다.
+       * 이 두 가지 다른 책임을 하나의 태스크에 섞으면 코드가 매우 복잡해지고, 나중에 분석 알고리즘만 수정하고
+          싶을 때도 시퀀스 관리 코드까지 함께 봐야 하므로 유지보수가 어려워집니다.
+
+  Analysis_Task를 별도로 두었을 때의 장점
+
+   1. 비동기(Asynchronous) 처리로 시스템 응답성 유지
+       * SequenceManager_Task는 Analysis_Task에게 "분석 시작해" 라는 명령만 보내고, 자신은 '결과 대기' 상태로
+         들어갑니다.
+       * Analysis_Task가 열심히 계산을 하는 동안에도, SequenceManager_Task는 SystemControl_Task로부터 오는
+         '중단' 명령과 같은 더 높은 우선순위의 이벤트를 즉시 수신하고 반응할 수 있습니다.
+       * 분석이 끝나면 Analysis_Task가 "분석 완료했어" 라고 결과를 알려주고, 그때 SequenceManager_Task가
+         깨어나 다음 시퀀스를 진행합니다.
+
+   2. 우선순위 관리 용이
+       * 정밀한 측정이 필요하다면, Analysis_Task의 우선순위를 일시적으로 다른 태스크들보다 높여서 다른 작업의
+         방해 없이 안정적으로 데이터를 측정하도록 만들 수 있습니다. SequenceManager_Task는 평소에 보통 수준의
+         우선순위를 유지하면 되므로 시스템 자원을 효율적으로 사용할 수 있습니다.
+
+  결론적으로, Analysis_Task를 분리하는 것은 시스템을 더 안정적이고, 반응성 좋고, 유지보수하기 쉽게 만드는
+  매우 중요한 설계 결정입니다. 현재의 구조를 유지하는 것을 강력히 권장합니다.
+
+╭───────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > Storage_Task를 별도로 테스크 두어야 할까? SystemControl_Task에서 EEPROM을 읽고 쓰는 일을 하면 안되는   │
+│    것인가?                                                                                                │
+╰───────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 이것 역시 매우 중요한 설계 포인트입니다. 결론부터 말씀드리면, Storage_Task를 별도로 두는 것이 시스템 전체의
+  안정성을 위해 거의 필수적이며, SystemControl_Task가 직접 EEPROM을 처리하는 것은 매우 위험할 수 있습니다.
+
+  가장 결정적인 이유는 EEPROM 쓰기 동작이 매우 느리고, 이로 인해 시스템의 '심장'과 같은
+  `SystemControl_Task`가 멈추는 것을 막기 위함입니다.
+
+  Storage_Task를 SystemControl_Task에 포함시킬 때의 문제점
+
+   1. 시스템 전체의 '멈춤(Freeze)' 현상 발생
+       * EEPROM에 데이터를 쓰는 작업은 보기보다 훨씬 느립니다. 한 바이트를 쓰는 데 수 밀리초(ms)가 걸릴 수
+         있으며, 여러 데이터를 저장할 경우 수십~수백 ms까지도 소요될 수 있습니다.
+       * 만약 SystemControl_Task가 직접 EEPROM 쓰기 함수를 호출하면, 쓰기가 완료될 때까지
+         `SystemControl_Task`는 그 자리에서 멈춰버립니다 (Block).
+       * SystemControl_Task는 시스템의 최고 감독관입니다. 이 태스크가 멈춘다는 것은, 그 시간 동안 시스템의
+         모든 제어 기능이 마비된다는 의미입니다. 예를 들어, 데이터를 저장하는 100ms 동안에는 다음과 같은 일이
+         불가능해집니다.
+           * 사용자가 누른 전원 OFF 버튼(Long Press)에 반응하기
+           * 통신으로 들어온 긴급 정지 명령 처리하기
+           * 다른 태스크에서 발생한 치명적 오류 감지 및 처리하기
+
+   2. 책임의 혼재로 인한 복잡성 증가
+       * SystemControl_Task의 책임은 '시스템 전체를 지휘하고 감독하는 것'입니다.
+       * EEPROM을 제어하는 것은 'I2C/SPI 통신 프로토콜을 이해하고, 하드웨어의 타이밍에 맞춰 데이터를 쓰는'
+         매우 낮은 수준(Low-level)의 하드웨어 드라이버 역할입니다.
+       * 가장 중요한 최상위 태스크에 가장 낮은 수준의 하드웨어 제어 로직이 섞이면, 코드가 복잡해지고 오류가
+         발생했을 때 원인을 찾기 매우 어려워집니다.
+
+  Storage_Task를 별도로 두었을 때의 장점
+
+   1. 느린 작업을 '백그라운드'로 처리
+       * Analysis_Task나 SystemControl_Task는 저장할 데이터가 생기면 Storage_Task의 작업 큐(Queue)에 데이터를
+         던져주기만 하면 됩니다. "이것 좀 저장해줘" 라고 요청만 하고, 바로 자신의 다른 중요한 일을 계속할 수
+         있습니다.
+       * Storage_Task는 낮은 우선순위로 동작하면서, 시스템에 여유가 있을 때 큐에 쌓인 작업을 하나씩 느긋하게
+         처리합니다. 이 과정에서 다른 어떤 중요한 태스크의 동작도 방해하지 않습니다.
+
+   2. 안전한 데이터 접근 관리
+       * Storage_Task는 EEPROM으로 가는 유일한 통로(Gatekeeper) 역할을 합니다. 만약 여러 태스크가 동시에
+         EEPROM에 쓰려고 하면 데이터가 깨질 수 있지만, Storage_Task가 큐를 통해 요청을 순서대로 처리하므로
+         데이터 충돌을 원천적으로 방지할 수 있습니다.
+
+  따라서 Storage_Task를 분리하는 것은, 응답성이 중요한 실시간 시스템에서 느린 I/O 작업을 처리하는 매우
+  표준적이고 안정적인 방법입니다. SystemControl_Task의 즉각적인 반응성을 보장하기 위해 현재 구조를 유지하는
+  것이 좋습니다.
+  
+  
+-------------------------------------------------------------------------------------------------------------
+╭──────────────────────────────────────────────────────────────────────╮
+│  > 지금 까지 정리한 Task 리스트와 각 테스크에 대한 설명을 출력 해줘  │
+╰──────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. 지금까지 논의를 통해 확정된 최종 펌웨어 태스크 목록과 각 태스크의 역할을 정리해
+  드리겠습니다.
+
+  ---
+
+  최종 펌웨어 태스크 구조 요약
+
+  1. SystemControl_Task (시스템 총괄 태스크)
+   * 역할: 시스템의 '두뇌'이자 '관제탑'. 시스템의 전반적인 상태(전원, 오류 등)를 관리하고, 모든 태스크의
+     동작을 지휘 및 감독합니다.
+   * 주요 동작:
+       * 시스템 부팅 시 모든 하위 태스크를 생성하고 시작시킵니다.
+       * Input_Task로부터 모든 물리적 입력(버튼, 센서) 이벤트를 수신합니다.
+       * Comm_Task로부터 외부 통신 명령을 수신합니다.
+       * 수신된 이벤트와 현재 시스템 상태를 종합하여 상황을 판단하고, SequenceManager_Task 등 필요한 태스크에
+         구체적인 명령을 하달합니다.
+       * 전원 OFF(Long Press)와 같은 시스템 전역 이벤트를 직접 처리합니다.
+
+  2. SequenceManager_Task (검사 시퀀스 관리 태스크)
+   * 역할: '현장 감독관'. 검사 시작부터 결과 보고까지 이어지는 전체 과정의 각 단계를 순서대로 관리하는 상태
+     머신(State Machine)입니다.
+   * 주요 동작:
+       * 오직 SystemControl_Task로부터 '검사 시작', '중단' 등의 명령을 받습니다.
+       * 현재 진행 상태(예: 코드 칩 대기, 샘플 주입 대기 등)를 관리합니다.
+       * 각 단계에 맞춰 Display_Task에 LED 표시를, Analysis_Task에 분석 시작을, Storage_Task에 결과 저장을
+         요청합니다.
+       * 시퀀스 완료 또는 오류 발생 시 SystemControl_Task에 최종 결과를 보고합니다.
+
+  3. Display_Task (출력 전담 태스크)
+   * 역할: '디스플레이 드라이버'. 시스템의 모든 시각적 출력(상태/결과 LED)을 전담합니다.
+   * 주요 동작:
+       * SequenceManager_Task 등 상위 태스크로부터 받은 명령(예: 'LED 켜기', 'LED 깜빡이기')에 따라 LED를
+         제어합니다.
+       * 입력 장치는 전혀 제어하지 않는, 순수한 출력 전용 태스크입니다.
+
+  4. Input_Task (입력 전담 태스크)
+   * 역할: '입력 보고병'. 모든 물리적 입력 장치(버튼, 코드 칩 센서, 카세트 센서)의 상태를 감지합니다.
+   * 주요 동작:
+       * 주기적으로(예: 50ms) 버튼과 센서의 상태를 확인합니다.
+       * 버튼의 짧은 눌림(Short Press)과 긴 눌림(Long Press)을 구분합니다.
+       * 감지한 내용을 가공하지 않고, "버튼 짧게 눌림", "카세트 삽입됨" 과 같은 순수 이벤트로
+         SystemControl_Task에 보고합니다.
+
+  5. Analysis_Task (측정/분석 전담 태스크)
+   * 역할: '측정 전문가'. 시간이 오래 걸리는 TRF(시분해 형광) 측정 및 데이터 분석 연산을 전담합니다.
+   * 주요 동작:
+       * SequenceManager_Task로부터 '분석 시작' 명령을 받습니다.
+       * 명령을 받으면 LED 광원 제어, 포토다이오드 센서 값 읽기, 보정 값 적용, 농도 계산 등 복잡한 연산을
+         수행합니다.
+       * 완료 후 SequenceManager_Task에 최종 결과 값을 전달합니다.
+       * 존재 이유: 이 태스크를 분리함으로써, 분석이 진행되는 동안 다른 태스크들이 멈추는 현상(블로킹)을
+         방지하여 시스템 응답성을 유지합니다.
+
+  6. Storage_Task (저장 전담 태스크)
+   * 역할: '데이터베이스 관리자'. 매우 느린 EEPROM 읽기/쓰기 작업을 백그라운드에서 전담합니다.
+   * 주요 동작:
+       * SequenceManager_Task 등으로부터 저장할 데이터가 담긴 요청을 큐(Queue)로 받습니다.
+       * 낮은 우선순위로 동작하며, 큐에 작업이 있을 때만 EEPROM에 데이터를 기록합니다.
+       * 존재 이유: SystemControl_Task와 같은 핵심 태스크가 느린 EEPROM 쓰기 작업 때문에 멈추는 것을 방지하여,
+          시스템 전체의 안정성과 반응성을 보장합니다.
+
+  7. Comm_Task (통신 전담 태스크)
+   * 역할: '통신 장교'. 블루투스(BLE)를 통한 외부 장치와의 통신을 전담합니다.
+   * 주요 동작:
+       * 외부 장치로부터 수신된 명령(SDSCP 프로토콜)을 SystemControl_Task에 전달합니다.
+       * SystemControl_Task의 요청에 따라 기기 상태 및 측정 결과 등을 외부 장치로 전송합니다.
+
+
+
+
+
+
+╭────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > "\\\\"D:Program FilesgeminiF_1FW설계_1.txt"", "\\\\"D:Program                                       │
+│    FilesgeminiF_1FW설계_유저인테페이스.txt"" 문서를 참조해서 Input_Task의 합리적인 우선 순위를 제시봐  │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. 두 개의 설계 문서를 참조하여 Input_Task에 대한 더 합리적인 우선순위를 제시하겠습니다.
+
+  먼저, 제공해주신 경로의 파일들을 읽어 내용을 분석하겠습니다.
+ ╭────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ✔  ReadManyFiles Will attempt to read and concatenate files using patterns:                            │
+ │    D:/Program Files/gemini/F_1/FW설계_1.txt`, `D:/Program Files/gemini/F_1/FW설계_유저인테페이스.txt   │
+ │     (within target directory:                                                                          │
+ │    D:\Program Files\gemini                                                                             │
+ │    ) . Excluding: patterns like                                                                        │
+ │    **/node_modules/**`, `**/.git/**...`. File encoding: utf-8. Separator: "--- path/to/file.ext ---".  │
+ │                                                                                                        │
+ │    ### ReadManyFiles Result (Target Dir: `D:\Program Files\gemini`)                                    │
+ │                                                                                                        │
+ │    Successfully read and concatenated content from **2 file(s)**.                                      │
+ │                                                                                                        │
+ │    **Processed Files:**                                                                                │
+ │    - `F_1/FW설계_1.txt`                                                                                │
+ │    - `F_1/FW설계_유저인테페이스.txt`                                                                   │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ ╭────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ✔  ReadManyFiles Will attempt to read and concatenate files using patterns:                            │
+ │    D:/Program Files/gemini/F_1/FW설계_1.txt`, `D:/Program Files/gemini/F_1/FW설계_유저인테페이스.txt   │
+ │     (within target directory:                                                                          │
+ │    D:\Program Files\gemini                                                                             │
+ │    ) . Excluding: patterns like                                                                        │
+ │    **/node_modules/**`, `**/.git/**...`. File encoding: utf-8. Separator: "--- path/to/file.ext ---".  │
+ │                                                                                                        │
+ │    ### ReadManyFiles Result (Target Dir: `D:\Program Files\gemini`)                                    │
+ │                                                                                                        │
+ │    Successfully read and concatenated content from **2 file(s)**.                                      │
+ │                                                                                                        │
+ │    **Processed Files:**                                                                                │
+ │    - `F_1/FW설계_1.txt`                                                                                │
+ │    - `F_1/FW설계_유저인테페이스.txt`                                                                   │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+✦ --- D:\Program Files\gemini\F_1\FW설계_유저인테페이스.txt ---
+  ... (same content as above) ...문서 분석이 완료되었습니다. 두 설계 문서는 태스크의 역할과 상호작용에 대해
+  점진적으로 논의하며 발전하는 과정을 보여주고 있습니다.
+
+  분석한 내용을 바탕으로 Input_Task의 합리적인 우선순위를 제시하겠습니다.
+
+  결론: `Input_Task`는 `tskIDLE_PRIORITY + 5` 또는 `+ 6` 수준의 높은 우선순위를 가져야 합니다.
+
+  ---
+
+  상세 설명
+
+  설계 문서(FW설계_1.txt, FW설계_유저인테페이스.txt)를 종합하여 전체 태스크의 역할과 중요도를 정리하면
+  다음과 같습니다.
+
+
+  ┌───────────────┬──────────────────────┬───────────────────────────────────────────────────────────┐
+  │ 태스크 명     │ 주요 역할            │ 중요도 및 요구사항                                        │
+  ├───────────────┼──────────────────────┼───────────────────────────────────────────────────────────┤
+  │ **`SystemCon... │ 시스템 총괄, 명령... │ 최상위 제어. 다른 태스크들을 감독하므로 응답성이 매우 ... │
+  │ **`SequenceM... │ 검사 시퀀스(상태 ... │ 검사 과정의 흐름을 제어. 실시간성은 낮지만 논리적 순서... │
+  │ `Analysis_Task` │ 형광 측정 및 데이... │ 실시간 처리 필요. 측정 중에는 다른 태스크의 방해를 받...  │
+  │ `Input_Task`    │ 버튼, 센서 등 물...  │ 빠른 반응 필수. 사용자 경험(버튼)과 데이터 무결성(센서... │
+  │ `Display_Task`  │ 모든 LED 출력 제어   │ 시각적 피드백. 즉각적인 반응이 중요하지만 다른 핵심 기... │
+  │ `Storage_Task`  │ EEPROM 데이터 저...  │ 백그라운드 작업. 실시간성 요구 낮음.                      │
+  │ `Comm_Task`     │ 외부 장치와 통신     │ 데이터 송수신. 실시간성은 프로토콜에 따라 다르나 일반...  │
+  └───────────────┴──────────────────────┴───────────────────────────────────────────────────────────┘
+
+  우선순위 결정의 핵심 근거
+
+   1. `Input_Task`는 시스템 반응성의 시작점입니다.
+       * FW설계_유저인테페이스.txt에서 "사용자 버튼은 '즉시' 반응해야 함", "50ms 주기는 매우 적절"하다고
+         명시되어 있습니다. 이는 Input_Task가 지연 없이 실행되어야 함을 의미합니다.
+       * 만약 Input_Task의 우선순위가 낮다면, Analysis_Task 같은 연산 집약적인 태스크가 실행되는 동안 버튼
+         입력이나 카세트 삽입 같은 이벤트를 놓치거나 한참 뒤에 처리하게 되어 시스템 전체가 불안정해집니다.
+
+   2. 가장 중요한 태스크는 무엇인가?
+       * 1순위 그룹 (가장 높음): Analysis_Task, Input_Task, SystemControl_Task
+           * Analysis_Task: 실시간 데이터 측정이 핵심이므로 방해받지 않아야 합니다.
+           * Input_Task: 외부 이벤트를 놓치지 않아야 하므로 즉시 실행되어야 합니다.
+           * SystemControl_Task: 이벤트를 해석하고 지시를 내리는 두뇌이므로 빨라야 합니다.
+       * 2순위 그룹 (중간): SequenceManager_Task, Display_Task
+       * 3순위 그룹 (낮음): Storage_Task, Comm_Task
+
+  최종 우선순위 제안
+
+  이러한 분석을 바탕으로, 7단계 우선순위 시스템에 다음과 같이 할당하는 것이 가장 합리적입니다.
+
+
+  ┌───────┬──────────┬───────────────────────────────────────────────────────────────────────────────┐
+  │ 우... │ 태스크   │ 이유                                                                          │
+  ├───────┼──────────┼───────────────────────────────────────────────────────────────────────────────┤
+  │ **7 ... │ `Anal... │ 측정 중에는 다른 어떤 태스크에도 방해받지 않고 정밀한 타이밍으로 센서 데이... │
+  │ 6     │ **`Inpu... │ **사용자 입력 및 센서 감지를 놓치지 않고 즉시 보고해야 하므로 두 번째로 높은... │
+  │ 5     │ `Syst... │ Input_Task의 보고를 받아 해석하고 명령을 내리는 두뇌 역할이므로 높은 순위...  │
+  │ 4     │ `Disp... │ 사용자에게 현재 상태를 빠르게 피드백해주어야 하므로 중간보다 높은 순위를 ...  │
+  │ 3     │ `Sequ... │ 복잡한 로직을 포함할 수 있지만, 밀리초(ms) 단위의 실시간성이 요구되지는 않... │
+  │ 2     │ `Comm... │ 통신은 일반적으로 수십~수백 ms 단위로 처리되므로 다른 핵심 기능보다 우선순... │
+  │ **1 ... │ `Stor... │ EEPROM 쓰기는 시간이 걸릴 수 있고 백그라운드에서 처리해도 무방하므로 가장 ... │
+  └───────┴──────────┴───────────────────────────────────────────────────────────────────────────────┘
+
+
+  따라서 Input_Task의 우선순위는 6 (`tskIDLE_PRIORITY + 6`) 으로 설정하는 것이 설계 문서의 요구사항과
+  시스템의 안정성을 모두 만족하는 가장 합리적인 선택입니다.
+  
+  
+  ──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > "\\\\\\\\"D:Program FilesgeminiF_1IDDD_FW_FUNC_Test_FreeRTOS_MUSERL3_ApplicationL3_03_IDDD_Display_AppDi │
+│    splay_Application.c"" Display_Task을 해당 파일 처럼 구현 했는데 더 좋은 코드 방법을 제시만 하고 설명     │
+│    해줘                                                                                                     │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. Display_Application.c 파일의 구현 내용을 검토하고, 더 나은 코드 구조를 제시하고 설명해
+  드리겠습니다.
+
+  먼저, 정확한 파일 경로를 확인하기 위해 L3_Application 폴더의 내용을 확인한 후, 파일을 읽어 분석하겠습니다.
+ ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ✔  ReadFolder F_1\USER\L3_Application                                                                    │
+ │                                                                                                          │
+ │    Listed 4 item(s).                                                                                     │
+ ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+✦ L3_03_IDDD_Display_App 폴더를 확인했습니다. 이제 해당 폴더에 있는 Display_Application.c 파일을 읽어 현재
+  구현된 코드를 분석하겠습니다.
+ ╭─────────────────────────────────────────╮
+ │ ✔  ReadFile F_1\\Display_Application.c  │
+ ╰─────────────────────────────────────────╯
+✦ 네, Display_Application.c 파일의 코드를 분석했습니다. 현재 코드는 각 시퀀스에 따라 LED를 제어하는 기본
+  기능은 수행하고 있지만, 몇 가지 구조적인 개선을 통해 훨씬 더 안정적이고 확장성 높은 코드로 만들 수 있습니다.
+
+  현재 코드의 특징과 개선점을 먼저 짚어보고, 새로운 코드 구조를 제시해 드리겠습니다.
+
+  현재 코드 분석 및 개선점
+
+   * 전체 LED 소등 로직: for 루프가 시작될 때마다 HW_All_LED_ONOFF(OFF);를 호출하여, 켜져 있어야 할 LED까지
+     매번 꺼졌다가 다시 켜지므로 불필요한 깜빡임을 유발합니다.
+   * 단일 점멸(Blink) 로직: g_dwBlankBlink_OnOff_Cnt라는 하나의 카운터로 모든 LED의 점멸 주기를 제어하므로,
+     시스템 전체에서 단 한 종류의 점멸 속도(1초 주기)만 사용할 수 있습니다. "A는 빠르게, B는 느리게" 점멸하는
+     동시 다중 점멸 구현이 불가능합니다.
+   * 복잡한 `switch` 구조: 기능(시퀀스, 배터리, BLE)별로 거대한 switch 문이 반복되어 코드가 길고 복잡합니다.
+     새로운 상태를 추가하거나 변경할 때 수정하기가 어렵습니다.
+
+  ---
+
+  더 좋은 코드 방법 제시: '상태 기반 렌더링'
+
+  이러한 문제들을 해결하기 위해, '상태 기반 렌더링(State-Driven Rendering)' 방식을 제안합니다. 이 방식은
+  Display Task의 역할을 "명령을 받아 각 LED의 목표 상태를 기록"하는 부분과 "기록된 상태에 따라 실제 LED를
+  주기적으로 켜고 끄는" 부분으로 명확히 분리하는 것입니다.
+
+  핵심 아이디어
+
+   1. LED 상태 관리 배열: 각 LED의 현재 목표 상태(예: ON, OFF, BLINK_FAST, BLINK_SLOW)를 저장하는 배열이나
+      구조체를 둡니다.
+   2. 명령 큐(Command Queue): 다른 태스크는 이 큐에 "A LED를 빠르게 깜빡여라" 와 같은 명령을 보내기만 하면
+      됩니다. Display Task는 이 명령을 받아 상태 배열의 내용만 갱신합니다.
+   3. 주기적인 렌더링 루프: Display Task의 for 루프는 50ms와 같이 짧고 일정한 주기로 돌면서, 상태 배열을 쭉
+      훑어 각 LED를 현재 목표 상태에 맞게 실제 GPIO를 켜거나 끄는 역할만 수행합니다.
+
+  새로운 코드 구조 (의사코드)
+
+    1 // 1. 각 LED가 가질 수 있는 상태 정의
+    2 typedef enum {
+    3     LED_STATE_OFF,
+    4     LED_STATE_ON,
+    5     LED_STATE_BLINK
+    6 } LedState_t;
+    7
+    8 // 2. 각 LED의 제어 정보를 담을 구조체
+    9 typedef struct {
+   10     LedState_t state;           // 현재 목표 상태 (ON, OFF, BLINK)
+   11     uint16_t   blink_period_ms; // 점멸 주기 (ms 단위)
+   12     uint16_t   blink_timer;     // 점멸 타이밍을 위한 내부 카운터
+   13 } LedControl_t;
+   14
+   15 // 3. 시스템의 모든 LED 상태를 관리하는 배열
+   16 LedControl_t g_led_controls[TOTAL_LED_COUNT];
+   17
+   18 // 4. 외부로부터 명령을 받을 큐
+   19 QueueHandle_t g_display_cmd_queue;
+   20
+   21
+   22 // 5. 새로운 Display Task 구현
+   23 void Display_Task(void *params)
+   24 {
+   25     const uint16_t RENDER_TICK_MS = 50; // 50ms 마다 화면 갱신
+   26
+   27     while(1)
+   28     {
+   29         // [단계 1] 새로운 명령이 있는지 확인하고, 있다면 LED 상태 배열만 업데이트
+   30         DisplayCommand_t cmd;
+   31         if (xQueueReceive(g_display_cmd_queue, &cmd, 0) == pdPASS)
+   32         {
+   33             g_led_controls[cmd.led_id].state = cmd.new_state;
+   34             if (cmd.new_state == LED_STATE_BLINK) {
+   35                 g_led_controls[cmd.led_id].blink_period_ms = cmd.blink_period;
+   36             }
+   37         }
+   38
+   39         // [단계 2] 상태 배열을 기반으로 모든 LED를 다시 그리기(렌더링)
+   40         for (int i = 0; i < TOTAL_LED_COUNT; i++)
+   41         {
+   42             LedControl_t* pLed = &g_led_controls[i]; // 현재 LED의 제어 블록
+   43
+   44             switch (pLed->state)
+   45             {
+   46                 case LED_STATE_ON:
+   47                     HW_LedOn(i);
+   48                     break;
+   49
+   50                 case LED_STATE_OFF:
+   51                     HW_LedOff(i);
+   52                     break;
+   53
+   54                 case LED_STATE_BLINK:
+   55                     // 내부 타이머를 증가시켜 점멸 주기의 어느 시점인지 계산
+   56                     pLed->blink_timer += RENDER_TICK_MS;
+   57                     if (pLed->blink_timer >= pLed->blink_period_ms) {
+   58                         pLed->blink_timer = 0; // 주기 הגעה 시 타이머 초기화
+   59                     }
+   60
+   61                     // 주기의 절반은 켜고, 절반은 끔
+   62                     if (pLed->blink_timer < (pLed->blink_period_ms / 2)) {
+   63                         HW_LedOn(i);
+   64                     } else {
+   65                         HW_LedOff(i);
+   66                     }
+   67                     break;
+   68             }
+   69         }
+   70
+   71         // [단계 3] 일정한 주기로 대기
+   72         vTaskDelay(pdMS_TO_TICKS(RENDER_TICK_MS));
+   73     }
+   74 }
+
+  이 방법의 장점
+
+   * 완벽한 깜빡임 제거: 더 이상 모든 LED를 껐다 켜지 않으므로, 켜져 있는 LED는 계속 부드럽게 켜져 있습니다.
+   * 유연한 동시 다중 점멸: g_led_controls 배열이 각 LED의 점멸 주기를 독립적으로 관리하므로, 어떤 LED는
+     빠르게, 어떤 LED는 느리게, 어떤 LED는 켜져 있는 상태를 동시에 표현할 수 있습니다.
+   * 단순하고 명확한 제어: 다른 태스크는 복잡한 점멸 로직을 알 필요 없이 "BLE LED, 500ms 주기로 점멸" 이라는
+     명령만 큐에 보내면 됩니다. Display Task가 알아서 처리합니다.
+   * 뛰어난 확장성: 새로운 LED가 추가되어도 TOTAL_LED_COUNT를 늘리고 상태 배열에 항목만 추가하면 됩니다.
+     거대한 switch 문을 수정할 필요가 없습니다.
+
+  이 구조는 복잡한 상태를 표현해야 하는 임베디드 시스템의 UI를 제어할 때 매우 효과적이고 전문적인
+  방법입니다.
+
+╭─────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > HW_All_LED_ONOFF()에 보면 GPIO Pin LED가 연결 되어 있는데 해당 핀에 대한 제어 코드를 HW_LedOn()에 개별   │
+│    적으로 구현 해야 하는건가? 해당 코드 부터 제시 해주고 설명 해줘(제시만 해)                               │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. HW_LedOn()과 같은 개별 제어 함수를 구현하는 방법을 코드로 먼저 제시하고, 그 후에 설명을
+  드리겠습니다.
+
+  핵심은 LED의 논리적인 번호(ID)와 실제 하드웨어 GPIO 핀을 연결하는 '매핑 테이블'을 만드는 것입니다.
+
+  제안 코드
+
+    1 #include "main.h" // (STM32 HAL 라이브러리를 사용하기 위해 필요)
+    2
+    3 // 1. 제어할 모든 LED에 대한 고유 ID를 enum으로 정의합니다.
+    4 typedef enum
+    5 {
+    6     LED_ID_POWER,       // 전원 LED
+    7     LED_ID_STATUS,      // 상태 LED
+    8     LED_ID_BLE,         // 블루투스 LED
+    9     LED_ID_BAT_1,       // 배터리 LED 1
+   10     LED_ID_BAT_2,       // 배터리 LED 2
+   11     LED_ID_BAT_3,       // 배터리 LED 3
+   12     // ... 다른 모든 LED들을 여기에 추가 ...
+   13
+   14     TOTAL_LED_COUNT     // 전체 LED의 개수를 나타내는 용도
+   15 } LedId_t;
+   16
+   17
+   18 // 2. 각 LED ID에 해당하는 실제 GPIO 포트와 핀 정보를 담는 구조체를 정의합니다.
+   19 typedef struct
+   20 {
+   21     GPIO_TypeDef* port; // 예: GPIOA, GPIOB
+   22     uint16_t      pin;  // 예: GPIO_PIN_0, GPIO_PIN_1
+   23 } GpioMap_t;
+   24
+   25
+   26 // 3. LED ID와 GPIO 핀을 연결하는 '매핑 테이블'을 만듭니다. (const로 선언하여 변경 방지)
+   27 //    이 테이블은 LedId_t enum 순서와 반드시 일치해야 합니다.
+   28 static const GpioMap_t g_led_gpio_map[TOTAL_LED_COUNT] =
+   29 {
+   30     [LED_ID_POWER]   = { POWER_LED_GPIO_Port,   POWER_LED_Pin   },
+   31     [LED_ID_STATUS]  = { STATUS_LED_GPIO_Port,  STATUS_LED_Pin  },
+   32     [LED_ID_BLE]     = { BLE_LED_GPIO_Port,     BLE_LED_Pin     },
+   33     [LED_ID_BAT_1]   = { BAT1_LED_GPIO_Port,    BAT1_LED_Pin    },
+   34     [LED_ID_BAT_2]   = { BAT2_LED_GPIO_Port,    BAT2_LED_Pin    },
+   35     [LED_ID_BAT_3]   = { BAT3_LED_GPIO_Port,    BAT3_LED_Pin    },
+   36     // ... CubeMX에서 정의한 다른 모든 LED의 Port/Pin 이름을 여기에 추가 ...
+   37 };
+   38
+   39
+   40 /**
+   41   * @brief  지정된 ID의 LED를 켭니다.
+   42   * @param  led_id: 켜고자 하는 LED의 ID (LedId_t)
+   43   * @retval None
+   44   */
+   45 void HW_LedOn(LedId_t led_id)
+   46 {
+   47     // ID가 유효한 범위 내에 있는지 확인 (안전장치)
+   48     if (led_id < TOTAL_LED_COUNT)
+   49     {
+   50         // 매핑 테이블에서 해당 ID의 GPIO 포트와 핀 정보를 찾아 LED를 켭니다.
+   51         // (LED가 Active High일 경우)
+   52         HAL_GPIO_WritePin(g_led_gpio_map[led_id].port, g_led_gpio_map[led_id].pin,
+      GPIO_PIN_SET);
+   53     }
+   54 }
+   55
+   56
+   57 /**
+   58   * @brief  지정된 ID의 LED를 끕니다.
+   59   * @param  led_id: 끄고자 하는 LED의 ID (LedId_t)
+   60   * @retval None
+   61   */
+   62 void HW_LedOff(LedId_t led_id)
+   63 {
+   64     // ID가 유효한 범위 내에 있는지 확인 (안전장치)
+   65     if (led_id < TOTAL_LED_COUNT)
+   66     {
+   67         // 매핑 테이블에서 해당 ID의 GPIO 포트와 핀 정보를 찾아 LED를 끕니다.
+   68         HAL_GPIO_WritePin(g_led_gpio_map[led_id].port, g_led_gpio_map[led_id].pin,
+      GPIO_PIN_RESET);
+   69     }
+   70 }
+
+  ---
+
+  코드 설명
+
+   1. `LedId_t` 열거형(enum):
+       * 코드에서 LED를 제어할 때 HW_LedOn(0) 처럼 숫자를 직접 사용하는 대신, HW_LedOn(LED_ID_POWER) 와 같이
+         명시적인 이름을 부여하여 코드의 가독성을 크게 향상시킵니다.
+       * TOTAL_LED_COUNT는 전체 LED가 몇 개인지 알려주는 역할을 하여, for 루프 등에서 활용하기 편리합니다.
+
+   2. `g_led_gpio_map` 매핑 테이블:
+       * 이 구조가 핵심입니다. 소프트웨어에서 사용하는 논리적인 이름(LED_ID_POWER)과 실제 하드웨어 정보(GPIOA,
+          GPIO_PIN_5 등)를 한 곳에서 중앙 관리합니다.
+       * 나중에 회로가 변경되어 LED가 다른 GPIO 핀에 연결되더라도, 이 테이블의 해당 라인만 수정하면 코드의
+         다른 부분은 전혀 건드릴 필요가 없어 유지보수가 매우 쉬워집니다.
+
+   3. `HW_LedOn(led_id)` / `HW_LedOff(led_id)` 함수:
+       * 이 함수들은 led_id를 인자로 받습니다.
+       * 받은 led_id를 g_led_gpio_map 배열의 인덱스로 사용하여, 제어해야 할 실제 GPIO 포트와 핀 번호를
+         찾아냅니다.
+       * 찾아낸 하드웨어 정보를 바탕으로 STM32 HAL 라이브러리 함수인 HAL_GPIO_WritePin()을 호출하여 해당 핀의
+         전압을 조절함으로써 LED를 켜거나 끕니다.
+
+  이 방식을 사용하면, Display_Task와 같은 상위 로직은 실제 하드웨어(GPIO 핀)에 대해 전혀 알 필요 없이,
+  LED_ID_POWER와 같은 논리적인 이름만으로 LED를 완벽하게 제어할 수 있게 됩니다.
+
+╭──────────────────────────────────────────────────────────────────────────────╮
+│  > 제시한 Display_Task()에서 블링크 없이 ON이나 OFF 동작은 어떻게 하는거지?  │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 좋은 질문입니다. 제시해 드린 Display_Task 구조에서 ON 또는 OFF 동작은 매우 간단하게 이루어집니다.
+
+  핵심은 `Display_Task`에 "어떤 LED를 어떤 상태로 만들어라" 라는 명령을 보내는 것입니다.
+
+  다른 태스크(예: SystemControl_Task)에서 특정 LED를 계속 켜두고 싶을 때, 다음과 같이 LED_STATE_ON 명령을
+  Display_Task의 명령 큐(g_display_cmd_queue)에 한 번만 보내면 됩니다.
+
+  1. LED를 켜는 명령 보내기 (예: `SystemControl_Task`에서)
+
+   1 // Power LED를 계속 켜고 싶을 때
+   2
+   3 DisplayCommand_t cmd_power_on;
+   4 cmd_power_on.led_id    = LED_ID_POWER;    // 목표 LED 지정
+   5 cmd_power_on.new_state = LED_STATE_ON;      // 목표 상태를 'ON'으로 지정
+   6 // cmd_power_on.blink_period = 0;         // ON/OFF 상태에서는 불필요
+   7
+   8 // 준비된 명령을 Display_Task의 큐로 전송
+   9 xQueueSend(g_display_cmd_queue, &cmd_power_on, 0);
+
+  2. `Display_Task`의 동작
+
+  Display_Task는 이 명령을 큐에서 수신하면, g_led_controls 배열에 있는 LED_ID_POWER의 상태를
+  LED_STATE_ON으로 업데이트합니다.
+
+  그 후부터 Display_Task의 for 루프는 50ms마다 돌면서 switch 문을 실행할 때, LED_ID_POWER에 대해서는 항상
+  case LED_STATE_ON: 분기를 타게 됩니다.
+
+   1 // Display_Task의 루프 내부
+   2 ...
+   3 case LED_STATE_ON:
+   4     HW_LedOn(i); // HW_LedOn(LED_ID_POWER)가 계속 호출됨
+   5     break;
+   6 ...
+
+  이 case에는 점멸 로직처럼 타이머를 조작하는 코드가 없고, 단순히 HW_LedOn() 함수를 호출하기만 합니다.
+  따라서 Display_Task의 루프가 몇 번을 돌든, 다른 명령이 들어오기 전까지 해당 LED는 계속 켜진 상태를
+  유지하게 됩니다.
+
+  LED를 끄는(OFF) 동작도 완전히 동일한 원리입니다.
+
+  new_state를 LED_STATE_OFF로 설정한 명령을 보내면, Display_Task는 해당 LED에 대해 계속 case LED_STATE_OFF:
+  분기를 타게 되고, HW_LedOff()가 반복적으로 호출되어 꺼진 상태를 유지합니다.
+
+╭──────────────────────────────────────────────────────────────────────────────────────────╮
+│  > Display_Task()가 장치 모듈로 사용 되는 것 같은데 Component에 들어가야 되는거 아닐까?  │
+╰──────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 매우 예리하고 중요한 아키텍처에 대한 질문입니다. 말씀하신 대로 Display_Task의 역할과 구조를 고려할 때,
+  'Component' 폴더로 분리하는 것이 맞는지에 대한 고민은 소프트웨어의 품질을 한 단계 높일 수 있는 훌륭한
+  생각입니다.
+
+  결론부터 말씀드리면, 두 가지 관점 모두 타당하며, 프로젝트의 지향점에 따라 선택할 수 있습니다.
+
+  ---
+
+  관점 1: 현재 구조 (L3_Application)의 타당성
+
+  현재 프로젝트는 다음과 같은 계층적 구조(Layered Architecture)를 따르고 있는 것으로 보입니다.
+
+   * L1_Drive: 하드웨어(GPIO 등)를 직접 제어하는 가장 낮은 단계의 드라이버.
+   * L2_Interface: L1 드라이버를 사용하기 쉽게 추상화한 인터페이스. (예: HW_LedOn 함수 제공)
+   * L3_Application: L2 인터페이스를 활용하여 제품의 실제 동작 로직을 구현하는 응용 프로그램 영역.
+
+  이 관점에서 보면, Display_Application.c 파일에 구현된 Display_Task는 "이 특정 진단 기기"의 요구사항에 맞춰
+   LED를 제어하는 응용 프로그램의 일부입니다. 따라서 L3_Application 폴더에 위치하는 것은 현재의 계층 구조에
+  잘 부합하며 논리적으로 올바른 위치입니다.
+
+  관점 2: '컴포넌트(Component)' 기반 구조의 장점 (사용자님의 제안)
+
+  사용자님께서 말씀하신 대로, 제가 제안한 '상태 기반 렌더링' 방식의 Display_Task는 매우 독립적이고
+  재사용성이 높습니다. 어떤 프로젝트에 가져다 놓아도 약간의 설정(LED 개수, GPIO 매핑 테이블 등)만 변경하면
+  바로 사용할 수 있는 범용 'LED 제어 컴포넌트'가 될 수 있습니다.
+
+  이런 관점에서는, 다음과 같이 구조를 가져가는 것이 더 발전된 형태입니다.
+
+   * `Components/` (새로운 최상위 폴더)
+       * `LedController/`
+           * LedController.c: Display_Task의 범용적인 로직이 담긴 파일. (이름을 좀 더 일반적인
+             LedController_Task 등으로 변경)
+           * LedController.h: 외부에서 사용할 API 함수(초기화, 명령 전송 등) 선언.
+           * LedController_Config.h: 각 프로젝트에 맞게 설정할 부분(LED ID, 매핑 테이블 등)을 모아놓은 파일.
+
+   * `L3_Application/`
+       * Display_Application.c: 이 파일의 역할이 대폭 축소됩니다. 내부에서는 LedController 컴포넌트를
+         초기화하고, 제품의 시퀀스에 맞게 LedController의 큐로 명령을 보내는 역할만 수행합니다.
+
+  최종 결론 및 추천
+
+  > "현재 구조도 틀리지 않았지만, 제안하신 '컴포넌트' 화는 더 나은 설계입니다."
+
+   * 단기적 관점: 현재 프로젝트만 생각한다면 L3_Application에 두는 것으로 충분하며, 이는 잘못된 것이 아닙니다.
+   * 장기적 관점: 앞으로 다른 제품을 개발할 때도 이 LED 제어 로직을 재사용할 가능성이 있다면, 지금 Components
+     폴더를 만들고 LedController 모듈로 분리하는 작업을 해두는 것이 매우 현명한 선택입니다. 이는 소프트웨어의
+     품질, 재사용성, 유지보수성을 크게 향상시키는 전문가적인 접근 방식입니다.
+
+  이러한 아키텍처에 대한 고민은 프로젝트를 성공적으로 이끄는 핵심적인 과정입니다. 매우 훌륭한
+  의견이었습니다.
+
+╭────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > 관점 2: '컴포넌트(Component)' 기반 구조의 장점 (사용자님의 제안) 구조 일 경우 Display_Application.c에   │
+│    두는 것보다 Display_Interface.c에 두어서 L2 인터페이스 레이어에 두고 L3에서 필요할 때 호출 하는것이     │
+│    어떨까?                                                                                                 │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 계속해서 아키텍처를 더 깊이 고민하시는 점이 매우 인상적입니다. L2 인터페이스 레이어의 역할에 대한 질문 역시
+  매우 중요한 포인트입니다.
+
+  결론부터 말씀드리면, `Display_Task`와 같은 능동적인(Active) 태스크는 L2 인터페이스가 아닌, L3 애플리케이션
+   레이어나 별도의 컴포넌트 폴더에서 관리하는 것이 일반적인 계층적 아키텍처 원칙에 더 잘 부합합니다.
+
+  말씀하신 "L2에 두는 방안"과 "L3에 두는 방안"의 근본적인 차이를 설명드리겠습니다.
+
+  ---
+
+  L2 인터페이스와 L3 애플리케이션의 역할 구분
+
+  일반적인 계층 구조에서 각 레이어는 다음과 같은 명확한 책임을 가집니다.
+
+   * L2 인터페이스 (수동적 라이브러리 - Passive Library):
+       * 역할: 하드웨어를 제어하는 함수들의 집합입니다. 즉, 호출될 때만 동작하는 수동적인 코드입니다.
+       * 특징: 자체적인 생명주기나 실행 흐름(스레드/태스크)을 갖지 않습니다. HW_LedOn(), DBA_Read() 처럼 특정
+         기능을 제공하는 함수들의 모음입니다.
+       * 예시: "LED를 켜는 기능", "EEPROM에서 1바이트를 읽는 기능"
+
+   * L3 애플리케이션 (능동적 컴포넌트 - Active Component):
+       * 역할: L2의 함수들을 언제, 어떤 순서로 호출할지 결정하여 제품의 실제 동작을 만들어내는 능동적인
+         코드입니다.
+       * 특징: FreeRTOS의 태스크처럼 자신만의 실행 흐름과 생명주기를 가집니다. "1초마다 LED를 깜빡인다",
+         "버튼이 눌리면 데이터를 저장한다" 와 같은 정책과 로직을 구현합니다.
+
+  Display_Task를 L2에 두는 것의 문제점
+
+  Display_Task는 단순히 LED를 켜고 끄는 함수가 아니라, 자체적으로 루프를 돌며 동작하는 '태스크' 입니다. 만약
+   이 태스크를 생성하는 코드가 Display_Interface.c 안에 있다면 다음과 같은 문제가 발생할 수 있습니다.
+
+   1. 책임의 모호성: L2 인터페이스가 하드웨어 제어(수동)뿐만 아니라, 애플리케이션의 동작(능동)까지 책임지게
+      되어 역할이 모호해집니다.
+   2. 결정권의 역전: 태스크의 우선순위나 스택 크기는 전체 시스템의 다른 태스크들과의 관계를 고려하여 상위
+      레벨인 L3 애플리케이션이 결정해야 합니다. L2가 스스로 태스크를 만들고 우선순위를 결정하는 것은 하위
+      레이어가 상위 레이어의 정책을 침범하는 것이 됩니다.
+   3. 재사용성 저해: Display_Interface가 FreeRTOS 태스크를 직접 생성하면, 이 인터페이스는 FreeRTOS 환경에서만
+      재사용할 수 있게 됩니다. 만약 RTOS가 없는 환경(Bare-metal)이나 다른 RTOS를 쓰는 프로젝트에서는 이 L2
+      인터페이스를 사용할 수 없게 됩니다.
+
+  가장 이상적인 '컴포넌트' 기반 구조
+
+  따라서 사용자님의 의견과 이전의 논의를 종합한 가장 이상적인 구조는 다음과 같습니다.
+
+   1. `Components/LedController/` (수동적 컴포넌트):
+       * LedController.c/.h: 태스크가 없는 순수한 라이브러리입니다. LED 상태를 관리하는 자료구조와, 그 상태에
+         따라 LED를 렌더링하는 LedController_Render() 함수, 상태를 변경하는 LedController_SetState() 함수 등을
+          제공합니다. FreeRTOS에 대한 의존성이 전혀 없습니다.
+
+   2. `L3_Application/Display_Application.c` (능동적 실행 주체):
+       * 이 파일에서 Display_Task를 생성합니다.
+       * Display_Task의 for 루프 안에서 LedController 컴포넌트의 LedController_Render() 함수를 주기적으로
+         호출합니다.
+       * 다른 태스크로부터 받은 명령을 해석하여 LedController_SetState()를 호출해 컴포넌트의 상태를
+         변경합니다.
+
+  이 구조는 "재사용 가능한 범용 로직(컴포넌트)"과 "실제 제품의 동작을 정의하는 실행 코드(애플리케이션)"를
+  완벽하게 분리하여, 앞서 논의했던 모든 장점(재사용성, 유지보수성, 명확한 책임 분리)을 극대화할 수 있는 매우
+   전문적인 방식입니다.
+  
+
+╭─────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > Components에 LedController.c, LedController.h, LedController_Config.h을 생성해서 작성 하려고 해 각각에   │
+│    들어갈 내용을 제시 해주고 설명 해줘(제시만 해줘)                                                         │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. '컴포넌트' 기반 구조에 맞춰 LedController.c, LedController.h, LedController_Config.h 각
+  파일에 들어갈 내용을 제시하겠습니다.
+
+  ---
+
+  1. LedController_Config.h (프로젝트 맞춤 설정 파일)
+
+  이 파일은 각 프로젝트에 맞게 사용자가 직접 수정해야 하는 유일한 파일입니다. LED의 종류, 개수, 그리고 실제
+  어떤 GPIO 핀에 연결되어 있는지 정의합니다.
+
+    1 #ifndef LEDCONTROLLER_CONFIG_H_
+    2 #define LEDCONTROLLER_CONFIG_H_
+    3
+    4 #include "main.h" // STM32CubeMX가 생성한 main.h를 포함하여 GPIO 정의를 사용
+    5
+    6 // [수정 영역 1] 이 프로젝트에서 사용하는 모든 LED의 목록을 정의합니다.
+    7 typedef enum
+    8 {
+    9     LED_ID_POWER,
+   10     LED_ID_STATUS,
+   11     LED_ID_BLE,
+   12     LED_ID_BAT_1,
+   13     LED_ID_BAT_2,
+   14     LED_ID_BAT_3,
+   15     // TODO: 이 프로젝트에 필요한 다른 모든 LED ID를 여기에 추가하세요.
+   16
+   17     TOTAL_LED_COUNT // 항상 마지막에 두어 전체 LED 개수를 나타냅니다.
+   18 } LedId_t;
+   19
+   20
+   21 // [수정 영역 2] 위에서 정의한 LED ID와 실제 하드웨어 GPIO 핀을 연결하는 매핑 테이블입니다.
+   22 //               LedId_t enum 순서와 반드시 일치해야 합니다.
+   23 static const GpioMap_t g_led_gpio_map[TOTAL_LED_COUNT] =
+   24 {
+   25     [LED_ID_POWER]   = { POWER_LED_GPIO_Port,   POWER_LED_Pin   },
+   26     [LED_ID_STATUS]  = { STATUS_LED_GPIO_Port,  STATUS_LED_Pin  },
+   27     [LED_ID_BLE]     = { BLE_LED_GPIO_Port,     BLE_LED_Pin     },
+   28     [LED_ID_BAT_1]   = { BAT1_LED_GPIO_Port,    BAT1_LED_Pin    },
+   29     [LED_ID_BAT_2]   = { BAT2_LED_GPIO_Port,    BAT2_LED_Pin    },
+   30     [LED_ID_BAT_3]   = { BAT3_LED_GPIO_Port,    BAT3_LED_Pin    },
+   31     // TODO: 위에서 추가한 LED ID에 맞춰 CubeMX에서 정의한 Port/Pin 이름을 여기에 추가하세요.
+   32 };
+   33
+   34 #endif /* LEDCONTROLLER_CONFIG_H_ */
+
+  ---
+
+  2. LedController.h (공개 API 헤더 파일)
+
+  이 파일은 LedController 컴포넌트의 사용 설명서 역할을 합니다. 다른 모듈에서 이 컴포넌트를 사용하기 위해
+  호출할 함수들과 필요한 데이터 타입을 외부에 공개합니다.
+
+    1 #ifndef LEDCONTROLLER_H_
+    2 #define LEDCONTROLLER_H_
+    3
+    4 #include <stdint.h>
+    5
+    6 // LED가 가질 수 있는 상태 정의
+    7 typedef enum {
+    8     LED_STATE_OFF,
+    9     LED_STATE_ON,
+   10     LED_STATE_BLINK
+   11 } LedState_t;
+   12
+   13 /**
+   14   * @brief  LedController 컴포넌트를 초기화합니다.
+   15   * @note   FreeRTOS 스케줄러가 시작되기 전에 호출해야 합니다.
+   16   * @param  None
+   17   * @retval 0: 성공, 그 외: 실패
+   18   */
+   19 int32_t LedController_Init(void);
+   20
+   21 /**
+   22   * @brief  LedController 태스크를 생성합니다.
+   23   * @note   FreeRTOS 스케줄러가 시작되기 전에 호출해야 합니다.
+   24   * @param  priority: 생성할 태스크의 우선순위
+   25   * @param  stack_size_words: 태스크에 할당할 스택 크기 (워드 단위)
+   26   * @retval 0: 성공, 그 외: 실패
+   27   */
+   28 int32_t LedController_CreateTask(uint32_t priority, uint16_t stack_size_words);
+   29
+   30 /**
+   31   * @brief  특정 LED의 상태를 변경하도록 명령을 보냅니다.
+   32   * @note   이 함수는 다른 태스크에서 안전하게 호출할 수 있습니다. (Thread-safe)
+   33   * @param  led_id: 상태를 변경할 LED의 ID
+   34   * @param  state: 새로운 목표 상태 (ON, OFF, BLINK)
+   35   * @param  blink_period_ms: BLINK 상태일 경우의 점멸 주기 (ms). ON/OFF일 경우 무시됨.
+   36   * @retval 0: 성공, 그 외: 실패 (큐가 가득 찼을 경우 등)
+   37   */
+   38 int32_t LedController_SetState(LedId_t led_id, LedState_t state, uint16_t blink_period_ms);
+   39
+   40 #endif /* LEDCONTROLLER_H_ */
+
+  ---
+
+  3. LedController.c (내부 구현 파일)
+
+  이 파일은 컴포넌트의 실제 동작 로직을 담고 있으며, 외부에서는 알 필요 없는 내부 변수와 함수들이
+  구현됩니다.
+
+   ... first 25 lines hidden ...
+    26     LedState_t state;
+    27     uint16_t   blink_period_ms;
+    28     uint16_t   blink_timer;
+    29 } LedControl_t;
+    30
+    31
+    32 // --- 내부 전용 변수 ---
+    33
+    34 static LedControl_t g_led_controls[TOTAL_LED_COUNT]; // 모든 LED의 상태 관리 배열
+    35 static QueueHandle_t  g_command_queue = NULL;      // 명령 수신 큐 핸들
+    36 static TaskHandle_t   g_task_handle = NULL;        // 태스크 핸들
+    37
+    38
+    39 // --- 내부 전용 함수 ---
+    40
+    41 // 실제 GPIO를 제어하는 하위 레벨 함수
+    42 static void HW_LedOn(LedId_t led_id) {
+    43     if (led_id < TOTAL_LED_COUNT) {
+    44         HAL_GPIO_WritePin(g_led_gpio_map[led_id].port, g_led_gpio_map[led_id].pin,
+       GPIO_PIN_SET);
+    45     }
+    46 }
+    47
+    48 static void HW_LedOff(LedId_t led_id) {
+    49     if (led_id < TOTAL_LED_COUNT) {
+    50         HAL_GPIO_WritePin(g_led_gpio_map[led_id].port, g_led_gpio_map[led_id].pin,
+       GPIO_PIN_RESET);
+    51     }
+    52 }
+    53
+    54 // LedController 태스크의 본체
+    55 static void LedController_Task(void *params)
+    56 {
+    57     const uint16_t RENDER_TICK_MS = 50; // 50ms 마다 렌더링
+    58
+    59     while(1)
+    60     {
+    61         // 1. 명령 큐에서 새로운 명령을 확인하고 상태 배열 업데이트
+    62         DisplayCommand_t cmd;
+    63         if (xQueueReceive(g_command_queue, &cmd, 0) == pdPASS) {
+    64             if (cmd.led_id < TOTAL_LED_COUNT) {
+    65                 g_led_controls[cmd.led_id].state = cmd.new_state;
+    66                 if (cmd.new_state == LED_STATE_BLINK) {
+    67                     g_led_controls[cmd.led_id].blink_period_ms = cmd.blink_period_ms;
+    68                 }
+    69             }
+    70         }
+    71
+    72         // 2. 상태 배열을 기반으로 모든 LED 렌더링
+    73         for (int i = 0; i < TOTAL_LED_COUNT; i++) {
+    74             LedControl_t* pLed = &g_led_controls[i];
+    75             switch (pLed->state) {
+    76                 case LED_STATE_ON:  HW_LedOn(i); break;
+    77                 case LED_STATE_OFF: HW_LedOff(i); break;
+    78                 case LED_STATE_BLINK:
+    79                     pLed->blink_timer += RENDER_TICK_MS;
+    80                     if (pLed->blink_timer >= pLed->blink_period_ms) pLed->blink_timer = 0;
+    81                     if (pLed->blink_timer < (pLed->blink_period_ms / 2)) HW_LedOn(i);
+    82                     else HW_LedOff(i);
+    83                     break;
+    84             }
+    85         }
+    86
+    87         // 3. 일정한 주기로 대기
+    88         vTaskDelay(pdMS_TO_TICKS(RENDER_TICK_MS));
+    89     }
+    90 }
+    91
+    92
+    93 // --- 외부 공개 함수 구현 ---
+    94
+    95 int32_t LedController_Init(void)
+    96 {
+    97     // 모든 LED를 끄고, 내부 상태를 OFF로 초기화
+    98     for (int i = 0; i < TOTAL_LED_COUNT; i++) {
+    99         g_led_controls[i].state = LED_STATE_OFF;
+   100         g_led_controls[i].blink_period_ms = 0;
+   101         g_led_controls[i].blink_timer = 0;
+   102         HW_LedOff(i);
+   103     }
+   104     return 0;
+   105 }
+   106
+   107 int32_t LedController_CreateTask(uint32_t priority, uint16_t stack_size_words)
+   108 {
+   109     // 10개 메시지를 저장할 수 있는 큐 생성
+   110     g_command_queue = xQueueCreate(10, sizeof(DisplayCommand_t));
+   111     if (g_command_queue == NULL) {
+   112         return -1; // 큐 생성 실패
+   113     }
+   114
+   115     // 태스크 생성
+   116     BaseType_t status = xTaskCreate(LedController_Task, "LedCtrl", stack_size_words, NULL,
+       priority, &g_task_handle);
+   117     if (status != pdPASS) {
+   118         return -2; // 태스크 생성 실패
+   119     }
+   120
+   121     return 0;
+   122 }
+   123
+   124 int32_t LedController_SetState(LedId_t led_id, LedState_t state, uint16_t blink_period_ms)
+   125 {
+   126     if (g_command_queue == NULL) return -1;
+   127     if (led_id >= TOTAL_LED_COUNT) return -2;
+   128
+   129     DisplayCommand_t cmd = {
+   130         .led_id = led_id,
+   131         .new_state = state,
+   132         .blink_period_ms = blink_period_ms
+   133     };
+   134
+   135     // 큐가 가득 찼을 경우 기다리지 않고 즉시 실패 반환 (Non-blocking)
+   136     if (xQueueSend(g_command_queue, &cmd, 0) != pdPASS) {
+   137         return -3; // 큐 전송 실패
+   138     }
+   139
+   140     return 0;
+   141 }
+
+
+╭─────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > LedController.c에는 Task 없이 수동 적인 드라이브 코드만 구현 할 거야(FreeRTOS를 배제 한다는것이 아니야   │
+│    task만 사용 하지 않을 거야) 어떻게 구현 하면 되지?                                                       │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, LedController를 자체적인 태스크가 없는 수동적인(Passive) 드라이버 모듈로 만드는 방법에 대해 설명해
+  드리겠습니다. 이는 컴포넌트의 재사용성을 극대화하는 매우 훌륭한 설계 방식입니다.
+
+  이 구조에서 LedController는 LED 상태를 계산하고 제어하는 '엔진' 역할만 하고, 이 엔진을 주기적으로 돌려주는
+   '동력(태스크)'은 상위 애플리케이션(L3)이 제공하게 됩니다.
+
+  먼저, 수정된 LedController.h와 LedController.c 코드를 제시하겠습니다.
+
+  ---
+
+  1. LedController.h (수정된 공개 API)
+
+  CreateTask와 SetState 함수가 사라지고, SetTargetState와 Render 함수가 새로 추가됩니다.
+
+    1 #ifndef LEDCONTROLLER_H_
+    2 #define LEDCONTROLLER_H_
+    3
+    4 #include <stdint.h>
+    5
+    6 // LED가 가질 수 있는 상태 정의 (변경 없음)
+    7 typedef enum {
+    8     LED_STATE_OFF,
+    9     LED_STATE_ON,
+   10     LED_STATE_BLINK
+   11 } LedState_t;
+   12
+   13 /**
+   14   * @brief  LedController 컴포넌트를 초기화합니다.
+   15   * @param  None
+   16   * @retval 0: 성공, 그 외: 실패
+   17   */
+   18 int32_t LedController_Init(void);
+   19
+   20 /**
+   21   * @brief  특정 LED의 목표 상태를 직접 설정합니다.
+   22   * @note   이 함수는 태스크로부터 안전하지 않으므로, 단일 태스크에서만 호출하거나 뮤텍스 등으로
+      보호해야 합니다.
+   23   * @param  led_id: 상태를 변경할 LED의 ID
+   24   * @param  state: 새로운 목표 상태 (ON, OFF, BLINK)
+   25   * @param  blink_period_ms: BLINK 상태일 경우의 점멸 주기 (ms). ON/OFF일 경우 무시됨.
+   26   * @retval 0: 성공, 그 외: 실패
+   27   */
+   28 int32_t LedController_SetTargetState(LedId_t led_id, LedState_t state, uint16_t blink_period_ms)
+      ;
+   29
+   30 /**
+   31   * @brief  모든 LED의 현재 상태를 실제 하드웨어에 렌더링(반영)합니다.
+   32   * @note   이 함수는 상위 애플리케이션의 태스크 루프에서 주기적으로 호출되어야 합니다.
+   33   * @param  elapsed_ms: 이전에 이 함수가 호출된 후 경과한 시간 (ms)
+   34   * @retval None
+   35   */
+   36 void LedController_Render(uint32_t elapsed_ms);
+   37
+   38 #endif /* LEDCONTROLLER_H_ */
+
+  ---
+
+  2. LedController.c (수정된 내부 구현)
+
+  FreeRTOS 관련 코드가 모두 제거되고, 순수한 C코드로만 작성됩니다.
+
+    1 #include "LedController.h"
+    2
+    3 // GPIO 핀 정보를 담는 구조체 (변경 없음)
+    4 typedef struct {
+    5     GPIO_TypeDef* port;
+    6     uint16_t      pin;
+    7 } GpioMap_t;
+    8
+    9 // Config 파일을 여기서 include (변경 없음)
+   10 #include "LedController_Config.h"
+   11
+   12 // 각 LED의 내부 상태를 관리하는 제어 블록 구조체 (변경 없음)
+   13 typedef struct {
+   14     LedState_t state;
+   15     uint16_t   blink_period_ms;
+   16     uint16_t   blink_timer;
+   17 } LedControl_t;
+   18
+   19 // --- 내부 변수 ---
+   20 static LedControl_t g_led_controls[TOTAL_LED_COUNT]; // (변경 없음)
+   21
+   22 // --- 내부 함수 ---
+   23 static void HW_LedOn(LedId_t led_id) { /* 이전과 동일 */ }
+   24 static void HW_LedOff(LedId_t led_id) { /* 이전과 동일 */ }
+   25
+   26 // --- 외부 공개 함수 구현 ---
+   27
+   28 int32_t LedController_Init(void)
+   29 {
+   30     // 이전과 동일
+   31     for (int i = 0; i < TOTAL_LED_COUNT; i++) {
+   32         g_led_controls[i].state = LED_STATE_OFF;
+   33         g_led_controls[i].blink_period_ms = 0;
+   34         g_led_controls[i].blink_timer = 0;
+   35         HW_LedOff(i);
+   36     }
+   37     return 0;
+   38 }
+   39
+   40 int32_t LedController_SetTargetState(LedId_t led_id, LedState_t state, uint16_t blink_period_ms)
+   41 {
+   42     if (led_id >= TOTAL_LED_COUNT) return -1;
+   43
+   44     g_led_controls[led_id].state = state;
+   45     if (state == LED_STATE_BLINK) {
+   46         g_led_controls[led_id].blink_period_ms = blink_period_ms;
+   47     } else {
+   48         g_led_controls[led_id].blink_period_ms = 0;
+   49     }
+   50     // 상태 변경 시 타이머를 초기화하여 즉시 반영되도록 함
+   51     g_led_controls[led_id].blink_timer = 0;
+   52
+   53     return 0;
+   54 }
+   55
+   56 void LedController_Render(uint32_t elapsed_ms)
+   57 {
+   58     for (int i = 0; i < TOTAL_LED_COUNT; i++)
+   59     {
+   60         LedControl_t* pLed = &g_led_controls[i];
+   61         switch (pLed->state)
+   62         {
+   63             case LED_STATE_ON:
+   64                 HW_LedOn(i);
+   65                 break;
+   66             case LED_STATE_OFF:
+   67                 HW_LedOff(i);
+   68                 break;
+   69             case LED_STATE_BLINK:
+   70                 pLed->blink_timer += elapsed_ms;
+   71                 if (pLed->blink_timer >= pLed->blink_period_ms) {
+   72                     pLed->blink_timer = 0;
+   73                 }
+   74                 if (pLed->blink_timer < (pLed->blink_period_ms / 2)) {
+   75                     HW_LedOn(i);
+   76                 } else {
+   77                     HW_LedOff(i);
+   78                 }
+   79                 break;
+   80         }
+   81     }
+   82 }
+
+  ---
+
+  설명 및 L3 애플리케이션에서의 사용 예시
+
+  변경점 설명
+
+   * LedController.c에는 더 이상 FreeRTOS 관련 코드가 전혀 없습니다. 순수한 C언어로 작성된 수동적인
+     라이브러리가 되었습니다.
+   * LedController_Task가 사라진 대신, 그 안의 핵심 로직이 LedController_Render() 함수로 이동했습니다. 이
+     함수는 호출될 때마다 모든 LED의 상태를 한번 갱신(렌더링)합니다.
+   * elapsed_ms 파라미터가 추가되어, Render 함수가 호출되는 주기에 상관없이 정확한 시간 기반으로 점멸 주기를
+     계산할 수 있습니다.
+   * 명령 큐 대신 LedController_SetTargetState() 함수를 통해 LED의 목표 상태를 직접 변경합니다.
+
+  L3 `Display_Application.c`에서의 사용 예시
+
+  이제 L3_Application 레이어에서 이 수동적인 LedController 컴포넌트를 가져와 능동적인 태스크로 만드는
+  방법입니다.
+
+    1 // In "L3_Application/Display_Application.c"
+    2
+    3 #include "LedController.h" // 수동적 컴포넌트 포함
+    4 #include "FreeRTOS.h"
+    5 #include "task.h"
+    6 #include "queue.h"
+    7
+    8 // L3 애플리케이션 레벨에서 사용할 명령 큐와 태스크 핸들
+    9 static QueueHandle_t g_app_display_queue = NULL;
+   10 static TaskHandle_t  g_app_display_task_handle = NULL;
+   11
+   12 // L3 애플리케이션의 Display Task
+   13 static void Display_App_Task(void *params)
+   14 {
+   15     const uint16_t RENDER_TICK_MS = 50;
+   16
+   17     // 1. 수동적 컴포넌트 초기화
+   18     LedController_Init();
+   19
+   20     while(1)
+   21     {
+   22         // 2. 애플리케이션 큐에서 명령 수신
+   23         DisplayCommand_t cmd; // (이 구조체는 L3 레벨에서 별도 정의)
+   24         if (xQueueReceive(g_app_display_queue, &cmd, 0) == pdPASS)
+   25         {
+   26             // 3. 수신한 명령으로 수동적 컴포넌트의 상태 변경
+   27             LedController_SetTargetState(cmd.led_id, cmd.new_state, cmd.blink_period_ms);
+   28         }
+   29
+   30         // 4. 수동적 컴포넌트의 렌더링 함수를 주기적으로 호출
+   31         LedController_Render(RENDER_TICK_MS);
+   32
+   33         // 5. 주기적 대기
+   34         vTaskDelay(pdMS_TO_TICKS(RENDER_TICK_MS));
+   35     }
+   36 }
+   37
+   38 // L3 애플리케이션에서 Display Task를 생성하는 함수
+   39 void Display_App_Create(void)
+   40 {
+   41     // 애플리케이션 레벨의 큐와 태스크 생성
+   42     g_app_display_queue = xQueueCreate(...);
+   43     xTaskCreate(Display_App_Task, "DispApp", ...);
+   44 }
+
+  이 구조를 통해 LedController 컴포넌트는 어떤 RTOS나 심지어 RTOS가 없는 환경에서도 재사용할 수 있게 되었고,
+   L3 애플리케이션은 이 컴포넌트를 가져와 자신의 시스템에 맞게 태스크 우선순위와 같은 정책을 결정할 수 있게
+  되어 역할과 책임이 완벽하게 분리되었습니다.
+
+   
+  

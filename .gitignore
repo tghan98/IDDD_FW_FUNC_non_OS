@@ -1,0 +1,28 @@
+# IAR / IDE
+EWARM/settings/*.crun
+EWARM/settings/*.dbgdt
+EWARM/settings/*.wsdt
+EWARM/**/Obj/
+EWARM/**/List/
+EWARM/**/Debug/
+EWARM/**/Release/
+
+# Build artifacts
+*.o
+*.obj
+*.out
+*.bin
+*.hex
+*.map
+*.d
+
+# Logs
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# VSCode local settings
+.vscode/

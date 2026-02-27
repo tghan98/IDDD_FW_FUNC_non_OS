@@ -1,0 +1,754 @@
+
+"D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\OLD\L1_Drive\L1_01_Component\L1_01_00_EEPROM\port_hsEEPROM_Drv.h"
+"D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\OLD\L1_Drive\L1_01_Component\L1_01_00_EEPROM\hsEEPROM_Drv.c"
+"D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\OLD\L1_Drive\L1_01_Component\L1_01_00_EEPROM\hsEEPROM_Drv.h"
+"D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\OLD\L1_Drive\L1_01_Component\L1_01_00_EEPROM\port_hsEEPROM_Drv.c"
+을 참고해서 RTOS가 없는 EEPROM Component 코드로 수정 제시 하고 설명 해줘, 적용은 내가 직접 할게, 진행은 단계별로 작업 해줘 
+
+  파일 분석이 완료되었습니다. 예상대로 RTOS 의존적인 코드들이 hsEEPROM_Drv.c 파일에 포함되어 있습니다.
+
+  RTOS가 없는 환경으로 코드를 수정하기 위한 계획은 다음과 같습니다.
+
+  단계별 수정 계획:
+
+
+   1. RTOS 의존성 분석 (완료): hsEEPROM_Drv.c 파일에서 RTOS 관련 함수 호출(메모리 할당, 지연, 뮤텍스)을 확인했습니다.
+  이 파일에 대부분의 변경이 필요합니다. 아래에 각 수정 사항과 설명을 제시합니다.
+
+  #### 수정 1: 헤더 파일 추가
+
+  malloc 함수를 사용하기 위해 <stdlib.h> 헤더 파일을 포함해야 합니다.
+
+
+   * 파일: hsEEPROM_Drv.c
+  수정 2: 메모리 할당 함수 변경 (`hsEEROM_DRV_Config` 함수)
+   * 파일: hsEEPROM_Drv.c
+  `c
+      //...
+      //OS
+
+      //Control
+      p_tDRV->p_uBuf = (uint8_t *)pvPortMalloc(dwPage_Size);
+      if(p_tDRV->p_uBuf == NULL) return OS_SYS_ERR;
+
+      return 0;
+      //...
+      `
+     수정 제안:*
+
+  `c
+      //...
+      //OS
+
+      //Control
+      p_tDRV->p_uBuf = (uint8_t *)malloc(dwPage_Size);
+      if(p_tDRV->p_uBuf == NULL) return -1; // OS_SYS_ERR을 -1과 같은 일반 오류 코드로 변경
+
+      return 0;
+      //...
+      `
+
+
+  수정 3: 리소스 잠금 및 지연 함수 변경 (`hsEEROM_Write` 함수)
+  Lock_Rework_PP_Drv/Unlock_Rework_PP_Drv를 각각 __disable_irq()/__enable_irq()로 바꾸어 I2C 버스 접근 중에 다른
+  인터럽트가 방해하지 못하도록 합니다. vTaskDelay는 HAL_Delay로 변경합니다.
+
+     파일:* hsEEPROM_Drv.c
+     기존 코드:*
+
+  `c
+      int32_t hsEEROM_Write(hsEEPROM_DRV_Type *p_tDRV, uint16_t wStore_StartAddress, uint8_t *p_uWrite, uint16_t
+  wWrite_Size)
+      {
+        //BaseType_t xToken;
+        int32_t dwCheck;
+
+        dwCheck = Lock_Rework_PP_Drv(p_tDRV->p_Rework_PP_Drv, hsEEPROM_ACCESS_WAIT_TIME_MS);
+        if(dwCheck) return dwCheck;
+
+        // ... (중략) ...
+
+            if(dwCheck) goto hsEEPROM_WR_EXIT;
+
+            p_tDRV->dwBuf_Cnt = 0;
+            p_tDRV->dwWriteMemAddress = p_tDRV->dwRealROM_Address_Cnt;
+
+            vTaskDelay(p_tDRV->dwROM_Page_Wrie_Delay_MS);
+          }
+
+          if( p_tDRV->dwRealROM_Address_Cnt >= p_tDRV->dwRealROM_Address_Cnt_Max) break;
+        }
+
+        if( p_tDRV->dwBuf_Cnt > 0)
+        {
+          // ... (중략) ...
+
+          if(dwCheck) goto hsEEPROM_WR_EXIT;
+          vTaskDelay(p_tDRV->dwROM_Page_Wrie_Delay_MS);
+        }
+
+      hsEEPROM_WR_EXIT:
+
+        Unlock_Rework_PP_Drv(p_tDRV->p_Rework_PP_Drv);
+
+        return dwCheck;
+      }
+      `
+     수정 제안:*
+
+  `c
+      int32_t hsEEROM_Write(hsEEPROM_DRV_Type *p_tDRV, uint16_t wStore_StartAddress, uint8_t *p_uWrite, uint16_t
+  wWrite_Size)
+      {
+        int32_t dwCheck = 0; // 초기화
+
+        __disable_irq(); // RTOS 뮤텍스 대신 전체 인터럽트 비활성화
+
+        p_tDRV->dwRealROM_Address_Cnt_Max = wStore_StartAddress + wWrite_Size;
+        if(p_tDRV->dwRealROM_Address_Cnt_Max >= p_tDRV->dwROM_Max_Size)
+        {
+          p_tDRV->dwRealROM_Address_Cnt_Max = p_tDRV->dwROM_Max_Size;
+        }
+
+        p_tDRV->dwRealROM_Address_Cnt = wStore_StartAddress;
+        p_tDRV->dwWriteMemAddress = p_tDRV->dwRealROM_Address_Cnt;
+        p_tDRV->dwAccessData_Cnt = 0;
+        p_tDRV->dwBuf_Cnt = 0;
+
+        for(;;)
+        {
+          p_tDRV->p_uBuf[p_tDRV->dwBuf_Cnt] = p_uWrite[p_tDRV->dwAccessData_Cnt];
+
+          p_tDRV->dwBuf_Cnt = p_tDRV->dwBuf_Cnt + 1;
+          p_tDRV->dwAccessData_Cnt = p_tDRV->dwAccessData_Cnt + 1;
+          p_tDRV->dwRealROM_Address_Cnt = p_tDRV->dwRealROM_Address_Cnt + 1;
+
+          if( (p_tDRV->dwRealROM_Address_Cnt)%(p_tDRV->dwROM_Page_Size) == 0)
+          {
+            dwCheck = port_hsEEPROM_Write(p_tDRV->p_Rework_PP_Drv->p_PP_Drv, p_tDRV->uROM_DEV_Address,
+                                           p_tDRV->dwWriteMemAddress, p_tDRV->dwROM_Address_Size, p_tDRV->p_uBuf,
+  p_tDRV->dwBuf_Cnt);
+
+            if(dwCheck) goto hsEEPROM_WR_EXIT;
+
+            p_tDRV->dwBuf_Cnt = 0;
+            p_tDRV->dwWriteMemAddress = p_tDRV->dwRealROM_Address_Cnt;
+
+            HAL_Delay(p_tDRV->dwROM_Page_Wrie_Delay_MS); // vTaskDelay를 HAL_Delay로 변경
+          }
+
+          if( p_tDRV->dwRealROM_Address_Cnt >= p_tDRV->dwRealROM_Address_Cnt_Max) break;
+        }
+
+        if( p_tDRV->dwBuf_Cnt > 0)
+        {
+          dwCheck = port_hsEEPROM_Write(p_tDRV->p_Rework_PP_Drv->p_PP_Drv, p_tDRV->uROM_DEV_Address,
+                                         p_tDRV->dwWriteMemAddress, p_tDRV->dwROM_Address_Size, p_tDRV->p_uBuf,
+  p_tDRV->dwBuf_Cnt);
+
+          if(dwCheck) goto hsEEPROM_WR_EXIT;
+          HAL_Delay(p_tDRV->dwROM_Page_Wrie_Delay_MS); // vTaskDelay를 HAL_Delay로 변경
+        }
+
+      hsEEPROM_WR_EXIT:
+
+        __enable_irq(); // 인터럽트 다시 활성화
+
+        return dwCheck;
+      }
+      `
+
+  #### 수정 4: 리소스 잠금 함수 변경 (`hsEEPROM_Read` 함수)
+
+
+  hsEEROM_Write와 마찬가지로 Lock_Rework_PP_Drv/Unlock_Rework_PP_Drv를 인터럽트 제어로 변경합니다.
+
+     파일:* hsEEPROM_Drv.c
+     기존 코드:*
+
+  `c
+      int32_t hsEEPROM_Read(hsEEPROM_DRV_Type *p_tDRV, uint16_t wRead_StartAddress, uint8_t *p_uReadBuf, uint16_t
+  wRead_Size)
+      {
+        int32_t dwCheck;
+
+        //xToken = xSemaphoreTake( ((SemaphoreHandle_t )(p_tDRV->p_Remapping_Dev_Handle->p_Mutex)),
+  hsEEPROM_ACCESS_WAIT_TIME_MS);
+        //if(xToken == pdFALSE) return false;
+        dwCheck = Lock_Rework_PP_Drv(p_tDRV->p_Rework_PP_Drv, hsEEPROM_ACCESS_WAIT_TIME_MS);
+        if(dwCheck) return dwCheck;
+
+        // ... (중략) ...
+
+        dwCheck = port_hsEEPROM_Read(p_tDRV->p_Rework_PP_Drv->p_PP_Drv, p_tDRV->uROM_DEV_Address,
+                                      p_tDRV->dwRealROM_Address_Cnt, p_tDRV->dwROM_Address_Size, p_uReadBuf,
+  p_tDRV->dwRealROM_Address_Cnt_Max);
+
+        Unlock_Rework_PP_Drv(p_tDRV->p_Rework_PP_Drv);
+
+        return dwCheck;
+      }
+      `
+     수정 제안:*
+
+  `c
+      int32_t hsEEPROM_Read(hsEEPROM_DRV_Type *p_tDRV, uint16_t wRead_StartAddress, uint8_t *p_uReadBuf, uint16_t
+  wRead_Size)
+      {
+        int32_t dwCheck;
+
+        __disable_irq(); // RTOS 뮤텍스 대신 전체 인터럽트 비활성화
+
+        p_tDRV->dwRealROM_Address_Cnt = wRead_StartAddress;
+        p_tDRV->dwRealROM_Address_Cnt_Max = wRead_StartAddress + wRead_Size;
+
+        if(p_tDRV->dwRealROM_Address_Cnt_Max >= p_tDRV->dwROM_Max_Size)
+        {
+          p_tDRV->dwRealROM_Address_Cnt_Max = p_tDRV->dwROM_Max_Size;
+
+          p_tDRV->dwRealROM_Address_Cnt_Max = p_tDRV->dwRealROM_Address_Cnt_Max - wRead_StartAddress;
+        }
+        else
+        {
+          p_tDRV->dwRealROM_Address_Cnt_Max = wRead_Size;
+        }
+
+        dwCheck = port_hsEEPROM_Read(p_tDRV->p_Rework_PP_Drv->p_PP_Drv, p_tDRV->uROM_DEV_Address,
+                                      p_tDRV->dwRealROM_Address_Cnt, p_tDRV->dwROM_Address_Size, p_uReadBuf,
+  p_tDRV->dwRealROM_Address_Cnt_Max);
+
+        __enable_irq(); // 인터럽트 다시 활성화
+
+        return dwCheck;
+      }
+      `
+
+  ---
+
+  ### 요약 및 설명
+
+
+   1. RTOS 함수 대체: FreeRTOS API(pvPortMalloc, vTaskDelay, 뮤텍스 관련 함수)를 non-OS 환경에서 동작하는 표준 C
+      라이브러리 함수(malloc)나 HAL 함수(HAL_Delay), 그리고 CMSIS 코어 함수(__disable_irq, __enable_irq)로 대체했습니다.
+  위 제안대로 코드를 수정하시면 RTOS 없이 EEPROM 컴포넌트를 사용하실 수 있습니다. 추가로 궁금한 점이 있으시면 언제든지
+  질문해주세요.
+  
+  
+"D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\Drive\EEPROM\port_hsEEPROM_Drv.h"
+"D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\Drive\EEPROM\EEPROM_nonOS.c"
+"D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\Drive\EEPROM\EEPROM_nonOS.h"
+"D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\Drive\EEPROM\port_hsEEPROM_Drv.c"  
+수정 제안대로 해당 파일을 수정 했어 확인 하고 개선 방향이 있으면 단계별로 차근 차근 제시 해줘 수정은 내가 직접 할게
+
+
+✦
+  네, 수정하신 코드 잘 확인했습니다. 제안해 드린 내용이 잘 반영되었고, non-OS 환경에 맞게 성공적으로 수정되었습니다.
+
+
+  코드를 좀 더 명확하고 견고하게 만들기 위한 몇 가지 개선 방향을 단계별로 제시해 드립니다.
+
+  ### 개선 계획
+
+
+   1. 일관성 및 가독성 향상:
+  현재 파일 이름은 EEPROM_nonOS인데, 내부 함수나 자료형 이름은 hsEEROM_...으로 되어 있어 일관성이 떨어집니다. 이를
+  통일하면 코드를 이해하기 더 쉬워집니다.
+
+  #### 수정 1: `EEPROM_nonOS.h` 파일 수정
+
+  hsEEPROM_DRV_Type 자료형의 이름을 EEPROM_Drv_t와 같이 좀 더 명확하고 일관성 있게 변경합니다.
+
+
+   * 파일: EEPROM_nonOS.h
+  `c
+      typedef struct
+      {
+        void *p_HAL_Drv;
+
+        //EEPROM Infor
+        uint8_t uROM_DEV_Address;
+        uint32_t dwROM_Page_Size;
+        uint32_t dwROM_Max_Size;
+        uint32_t dwROM_Address_Size;
+        uint32_t dwROM_Page_Wrie_Delay_MS;
+
+        //Control
+        uint8_t *p_uBuf;
+        uint32_t dwBuf_Cnt;
+        uint32_t dwRealROM_Address_Cnt;
+        uint32_t dwAccessData_Cnt;
+        uint32_t dwRealROM_Address_Cnt_Max;
+        uint32_t dwWriteMemAddress;
+
+      } EEPROM_Drv_t; // 이름 변경
+      `
+
+  #### 수정 2: `EEPROM_nonOS.c` 파일 수정
+
+  함수 이름들을 EEPROM_...으로 변경하고, 깨진 주석을 수정합니다.
+
+
+   * 파일: EEPROM_nonOS.c
+  `c
+      int32_t hsEEROM_DRV_Config(hsEEPROM_DRV_Type *p_tDRV, ... )
+      // ...
+      __disable_irq(); // RTOS ؽ  ü ͷƮ Ȱȭ
+      // ...
+      __enable_irq(); // ͷƮ ٽ Ȱȭ
+      `
+     수정 제안 (예시):*
+
+  `c
+      // 함수 이름 변경 및 파라미터 타입 변경
+      int32_t EEPROM_Config(EEPROM_Drv_t *p_tDRV, ... )
+      // ...
+      __disable_irq(); // I2C 통신 중 인터럽트 방지를 위해 비활성화
+      // ...
+      __enable_irq(); // 인터럽트 재활성화
+      `
+      (`hsEEROM_Write`, `hsEEPROM_Read` 함수들도 `EEPROM_Write`, `EEPROM_Read`로 변경하는 것을 권장합니다.)
+
+  ---
+
+  ### 2단계: 안전성(Guardrail) 강화
+
+  입력값 오류로 인한 오작동을 막기 위해 유효성 검사를 추가합니다.
+
+
+  수정 3: `EEPROM_Write` 함수에 유효성 검사 추가
+   * 파일: EEPROM_nonOS.c
+  `c
+      int32_t hsEEROM_Write(hsEEPROM_DRV_Type *p_tDRV, uint16_t wStore_StartAddress,
+                            uint8_t *p_uWrite, uint16_t wWrite_Size)
+      {
+        int32_t dwCheck  = 0;
+
+        if(p_tDRV == NULL) return EEPROM_SYSTEM_ERROR;
+
+        __disable_irq();
+      //...
+      `
+     수정 제안:*
+
+  `c
+      int32_t EEPROM_Write(EEPROM_Drv_t *p_tDRV, uint16_t wStore_StartAddress,
+                           uint8_t *p_uWrite, uint16_t wWrite_Size)
+      {
+        int32_t dwCheck  = 0;
+
+        if(p_tDRV == NULL || p_uWrite == NULL) return EEPROM_SYSTEM_ERROR; // p_uWrite NULL 체크 추가
+
+        __disable_irq();
+      //...
+      `
+
+  #### 수정 4: `EEPROM_Read` 함수 로직 개선
+
+
+  hsEEPROM_Read 함수에서 읽을 크기를 계산하는 부분이 다소 복잡합니다. 의도치 않은 버퍼 오버플로우를 막기 위해 로직을 더
+  명확하게 다듬습니다.
+
+     파일:* EEPROM_nonOS.c
+     기존 코드:*
+
+  `c
+      //...
+      p_tDRV->dwRealROM_Address_Cnt_Max = wRead_StartAddress + wRead_Size;
+
+      if(p_tDRV->dwRealROM_Address_Cnt_Max >= p_tDRV->dwROM_Max_Size)
+      {
+         p_tDRV->dwRealROM_Address_Cnt_Max = p_tDRV->dwROM_Max_Size;
+         p_tDRV->dwRealROM_Address_Cnt_Max = p_tDRV->dwRealROM_Address_Cnt_Max - wRead_StartAddress;
+      }
+      else
+      {
+        p_tDRV->dwRealROM_Address_Cnt_Max = wRead_Size;
+      }
+      //...
+      `
+     수정 제안:*
+
+  `c
+      //...
+      uint32_t read_size = wRead_Size; // 실제 읽을 크기를 저장할 변수
+
+      // 요청한 주소+크기가 EEPROM 최대 크기를 넘어서는지 확인
+      if (wRead_StartAddress + wRead_Size > p_tDRV->dwROM_Max_Size)
+      {
+        // 넘어선다면, 실제 읽을 수 있는 크기만 계산
+        read_size = p_tDRV->dwROM_Max_Size - wRead_StartAddress;
+      }
+
+      if (read_size <= 0) // 읽을 데이터가 없으면 종료
+      {
+          __enable_irq();
+          return 0; // 혹은 적절한 에러 코드
+      }
+
+      dwCheck = port_hsEEPROM_Read(p_tDRV->p_HAL_Drv, p_tDRV->uROM_DEV_Address,
+                                   wRead_StartAddress, p_tDRV->dwROM_Address_Size,
+                                   p_uReadBuf, read_size); // 계산된 read_size 사용
+      //...
+      `
+      이 로직은 dwRealROM_Address_Cnt_Max 같은 구조체 변수를 쓰는 대신, 함수 내 지역 변수를 사용하여 계산을 단순화하고
+  의도를 명확하게 합니다.
+
+  ---
+
+  ### 3단계: 메모리 관리 개선
+
+
+  정적 버퍼를 사용하는 것은 좋은 결정입니다. 코드의 명확성을 위해 버퍼 크기 정의(EEPROM_PAGE_MAX)가 왜 128인지 주석을
+  추가하면 좋습니다. 예를 들어, "사용하는 EEPROM 중 가장 큰 페이지 크기에 맞춤" 과 같이 명시하면 나중에 코드를
+  유지보수할 때 도움이 됩니다.
+
+
+   * 파일: EEPROM_nonOS.c
+   1. 가독성: 함수와 자료형 이름을 EEPROM_ 접두사로 통일하고 주석을 정리하여 코드의 일관성과 가독성을 높입니다.
+  위 제안들을 적용하시면 코드가 더욱 안정적이고 이해하기 쉬워질 것입니다. 직접 수정을 진행해 보시고, 추가적인 질문이
+  있다면 언제든지 문의해 주세요.
+  
+"D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\Drive\EEPROM\port_hsEEPROM_Drv.h"
+"D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\Drive\EEPROM\EEPROM_nonOS.c"
+"D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\Drive\EEPROM\EEPROM_nonOS.h"
+"D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\Drive\EEPROM\port_hsEEPROM_Drv.c"  
+수정 제안대로 해당 파일을 수정 했어 확인 하고 개선 방향이 있으면 단계별로 차근 차근 제시 해줘 수정은 내가 직접 할게
+
+
+  ✦
+  네, 수정된 코드 잘 확인했습니다. 이전 제안들이 잘 반영되어 코드가 훨씬 명확하고 안정적으로 개선되었습니다. 특히
+  EEPROM_Read 함수 로직이 간결해지고, 이름 규칙이 통일되어 가독성이 높아졌습니다.
+
+
+  이제 코드를 좀 더 구조적으로 만들고, 중복을 제거하여 유지보수성을 높이는 방향을 제안해 드립니다.
+
+  ### 개선 계획
+
+
+   1. 구조 개선 (코드 중복 제거): EEPROM_Write 함수 내에 페이지 쓰기 로직이 두 번 반복됩니다. 이 부분을 별도의 static
+      도우미 함수로 분리하여 코드 중복을 없애고 구조를 개선합니다.
+  1단계: `EEPROM_Write` 구조 개선 (중복 제거)
+  수정 1: `EEPROM_WritePage` 도우미 함수 추가
+  `c
+      / Private function prototypes -----------------------------------------------/
+      static int32_t EEPROM_WritePage(EEPROM_Drv_t *p_tDRV, uint16_t wMemAddress, uint8_t *p_uData, uint16_t wSize);
+
+      /Function -------------------------------------------------------------------/
+
+      // ... EEPROM_Config 함수 ...
+
+      /**
+        * @brief  내부 페이지 쓰기 함수
+        */
+      static int32_t EEPROM_WritePage(EEPROM_Drv_t *p_tDRV, uint16_t wMemAddress, uint8_t *p_uData, uint16_t wSize)
+      {
+          int32_t dwCheck = port_hsEEPROM_Write(p_tDRV->p_HAL_Drv, p_tDRV->uROM_DEV_Address,
+                                                wMemAddress, p_tDRV->dwROM_Address_Size,
+                                                p_uData, wSize);
+          if (dwCheck == 0)
+          {
+              EEPROM_DELAY(p_tDRV->dwROM_Page_Wrie_Delay_MS);
+          }
+          return dwCheck;
+      }
+      `
+
+  ---
+
+  ### 2단계: `EEPROM_Write` 로직 단순화
+
+
+  새로 만든 EEPROM_WritePage 함수를 사용하여 EEPROM_Write 함수의 메인 루프를 더 간결하게 만듭니다. 1바이트씩 버퍼에
+  복사하는 대신, 페이지 경계에 맞춰 쓰기 크기를 계산하고 처리합니다.
+
+  #### 수정 2: `EEPROM_Write` 함수 재구성
+
+
+   * 파일: EEPROM_nonOS.c
+  `c
+      int32_t EEPROM_Write(EEPROM_Drv_t *p_tDRV, uint16_t wStore_StartAddress,
+                            uint8_t *p_uWrite, uint16_t wWrite_Size)
+      {
+          // ... 복잡한 for 루프와 후처리 로직 ...
+      }
+      `
+     수정 제안:*
+
+  `c
+      int32_t EEPROM_Write(EEPROM_Drv_t *p_tDRV, uint16_t wStore_StartAddress,
+                           uint8_t *p_uWrite, uint16_t wWrite_Size)
+      {
+          int32_t dwCheck = 0;
+          uint16_t current_addr = wStore_StartAddress;
+          uint16_t bytes_to_write = wWrite_Size;
+          uint16_t tx_size;
+
+          if (p_tDRV == NULL || p_uWrite == NULL) return EEPROM_SYSTEM_ERROR;
+          if (wStore_StartAddress + wWrite_Size > p_tDRV->dwROM_Max_Size)
+          {
+              // 쓰기 크기가 EEPROM 용량을 초과하면 쓸 수 있는 만큼만 조정
+              bytes_to_write = p_tDRV->dwROM_Max_Size - wStore_StartAddress;
+          }
+
+          __disable_irq(); // I2C 통신 중 인터럽트 방지를 위해 비활성화
+
+          uint16_t offset_in_page = current_addr % p_tDRV->dwROM_Page_Size;
+
+          // 1. 페이지 경계에 맞추기 위한 첫 쓰기 (만약 시작 주소가 페이지의 시작이 아니라면)
+          if (offset_in_page != 0)
+          {
+              tx_size = p_tDRV->dwROM_Page_Size - offset_in_page;
+              if (tx_size > bytes_to_write) tx_size = bytes_to_write;
+
+              dwCheck = EEPROM_WritePage(p_tDRV, current_addr, p_uWrite, tx_size);
+              if (dwCheck != 0) goto EEPROM_WR_EXIT;
+
+              current_addr += tx_size;
+              p_uWrite += tx_size;
+              bytes_to_write -= tx_size;
+          }
+
+          // 2. 페이지 크기 단위로 쓰기
+          while (bytes_to_write >= p_tDRV->dwROM_Page_Size)
+          {
+              tx_size = p_tDRV->dwROM_Page_Size;
+
+              dwCheck = EEPROM_WritePage(p_tDRV, current_addr, p_uWrite, tx_size);
+              if (dwCheck != 0) goto EEPROM_WR_EXIT;
+
+              current_addr += tx_size;
+              p_uWrite += tx_size;
+              bytes_to_write -= tx_size;
+          }
+
+          // 3. 남은 데이터 쓰기
+          if (bytes_to_write > 0)
+          {
+              dwCheck = EEPROM_WritePage(p_tDRV, current_addr, p_uWrite, bytes_to_write);
+          }
+
+      EEPROM_WR_EXIT:
+          __enable_irq(); // 인터럽트 재활성화
+          return dwCheck;
+      }
+      `
+      이 구조는 페이지 경계를 계산하여 쓰기를 3단계(첫 페이지의 남은 공간, 중간의 전체 페이지들, 마지막 페이지의
+  데이터)로 나누어 처리하므로 로직이 더 명확해집니다.
+
+  ---
+
+  ### 3단계: `EEPROM_Config` 안전성 강화
+
+
+  dwPage_Size가 0이면 EEPROM_Write에서 0으로 나누기 오류가 발생할 수 있습니다. 이를 방지하는 코드를 추가합니다.
+
+  #### 수정 3: `EEPROM_Config`에 페이지 크기 0 검사 추가
+
+     파일:* EEPROM_nonOS.c
+     기존 코드:*
+
+  `c
+      //...
+      if( (p_tDRV == NULL) && (p_HAL_Drv == NULL) ) return EEPROM_SYSTEM_ERROR;
+      if(dwPage_Size > EEPROM_PAGE_MAX) return EEPROM_PAGE_OVER_ERROR;
+      //...
+      `
+     수정 제안:*
+
+  `c
+      //...
+      if(p_tDRV == NULL || p_HAL_Drv == NULL) return EEPROM_SYSTEM_ERROR;
+      if(dwPage_Size > EEPROM_PAGE_MAX || dwPage_Size == 0) return EEPROM_PAGE_OVER_ERROR; // 페이지 크기가 0인 경우도
+  에러 처리
+      //...
+      `
+      (참고: 기존 `&&` 조건을 `||`로 변경했습니다. 둘 중 하나만 NULL이어도 문제이므로 `||`가 더 안전합니다.)
+
+  ### 요약
+
+
+   1. 구조화: EEPROM_WritePage 함수를 도입하여 반복적인 코드를 제거하고, EEPROM_Write 함수의 역할을 명확히 했습니다.
+  위 제안들을 적용하면 드라이버 코드가 한층 더 성숙하고 전문적인 구조를 갖추게 될 것입니다. 직접 수정해 보시고 궁금한
+  점이 있다면 다시 질문해 주세요.
+  
+
+"D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\Drive\EEPROM\port_hsEEPROM_Drv.h"
+"D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\Drive\EEPROM\EEPROM_nonOS.c"
+"D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\Drive\EEPROM\EEPROM_nonOS.h"
+"D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\Drive\EEPROM\port_hsEEPROM_Drv.c"  
+수정 제안대로 해당 파일을 수정 했어 확인 하고 개선 방향이 있으면 단계별로 차근 차근 제시 해줘 수정은 내가 직접 할게
+  
+✦
+  네, 확인했습니다. 제안 드린 EEPROM_Write 재구성안이 훌륭하게 적용되었습니다. 코드가 훨씬 구조적이고 전문적으로
+  개선되었습니다. 특히 EEPROM_SW_Delay를 추가하여 인터럽트가 비활성화된 상태에서도 지연이 가능하도록 처리한 점이
+  인상적입니다.
+
+  이제 정말 마지막 단계로, API의 안전성과 명확성을 높여 코드를 완성하는 최종 제안을 드립니다.
+
+
+  개선 계획
+   1. API 안전성 강화 (`const` 활용): 함수가 입력 데이터를 수정하지 않는다는 것을 명시하여 사용자의 실수를 방지하고 API의
+      의도를 명확하게 합니다.
+  1단계: API 안전성 강화 (`const` 활용)
+  `c
+      // EEPROM_nonOS.h 또는 EEPROM_nonOS.c의 함수 프로토타입
+      int32_t EEPROM_Write(EEPROM_Drv_t *p_tDRV, uint16_t wStore_StartAddress,
+                           const uint8_t *p_uWrite, uint16_t wWrite_Size); // const 추가
+
+      // EEPROM_nonOS.c의 static 함수 프로토타입
+      static int32_t EEPROM_WritePage(EEPROM_Drv_t *p_tDRV, uint16_t wMemAddress,
+                                      const uint8_t *p_uData, uint16_t wSize); // const 추가
+
+      // 함수 정의부에서도 동일하게 const를 추가합니다.
+      int32_t EEPROM_Write(EEPROM_Drv_t *p_tDRV, uint16_t wStore_StartAddress,
+                           const uint8_t *p_uWrite, uint16_t wWrite_Size)
+      {
+          // ...
+          // p_uWrite += tx_size; -> (const uint8_t*)p_uWrite += tx_size; 와 같이 캐스팅이 필요할 수 있으나,
+          // 별도의 포인터 변수를 사용하면 더 깔끔합니다.
+          const uint8_t* p_data = p_uWrite; // 별도 포인터 사용
+          // ...
+          // p_data += tx_size;
+      }
+      `
+      팁: p_uWrite 포인터 자체를 변경하는 대신, const uint8_t* current_data = p_uWrite; 와 같이 별도의 포인터 변수를
+  선언하여 사용하면 const의 의미를 해치지 않으면서 코드를 더 깔끔하게 관리할 수 있습니다.
+
+  ---
+
+  ### 2단계: `goto` 문 제거
+
+
+  do-while(0)과 break를 사용하면 goto 없이도 에러 발생 시 루프를 탈출하여 정리 코드를 실행할 수 있습니다.
+
+  #### 수정 2: `EEPROM_Write` 함수에 `do-while(0)` 적용
+
+     파일:* EEPROM_nonOS.c
+     수정 제안:*
+
+  `c
+      int32_t EEPROM_Write(...)
+      {
+          // ... 변수 선언 ...
+          __disable_irq();
+
+          do
+          {
+              // 1. 첫 페이지 쓰기
+              // ...
+              dwCheck = EEPROM_WritePage(...);
+              if (dwCheck != 0) break; // goto 대신 break 사용
+              // ...
+
+              // 2. 중간 페이지들 쓰기
+              while (bytes_to_write >= p_tDRV->dwROM_Page_Size)
+              {
+                  // ...
+                  dwCheck = EEPROM_WritePage(...);
+                  if (dwCheck != 0) break; // 내부 루프 탈출
+                  // ...
+              }
+              if (dwCheck != 0) break; // 외부 do-while 탈출
+
+              // 3. 마지막 남은 데이터 쓰기
+              if (bytes_to_write > 0)
+              {
+                  dwCheck = EEPROM_WritePage(...);
+                  if (dwCheck != 0) break;
+              }
+
+          } while(0); // 단 한 번만 실행되는 루프
+
+          __enable_irq();
+          return dwCheck;
+      }
+      `
+      EEPROM_Read 함수에도 동일한 패턴을 적용할 수 있습니다.
+
+  ---
+
+  ### 3단계: 문서화 (Doxygen 스타일)
+
+
+  함수 선언부 위에 아래와 같은 형식으로 주석을 달면, API 사용법이 명확해지고 문서 자동화 툴(Doxygen)을 활용할 수
+  있습니다.
+
+  #### 수정 3: Doxygen 주석 스타일 적용
+
+
+   * 파일: EEPROM_nonOS.h (주로 헤더 파일에 작성)
+  `c
+      /**
+        * @brief  EEPROM 드라이버를 초기화합니다.
+        * @param  p_tDRV: EEPROM 드라이버 핸들 포인터
+        * @param  p_HAL_Drv: I2C의 HAL 드라이버 핸들 (e.g., &hi2c1)
+        * @param  uROM_DEV_Address: EEPROM의 I2C 디바이스 주소
+        * @param  dwPage_Size: EEPROM의 페이지 크기 (bytes)
+        * @param  dwROM_MAX_Size: EEPROM의 전체 크기 (bytes)
+        * @param  dwROM_Add_Size: EEPROM 메모리 주소 크기 (I2C_MEMADD_SIZE_8BIT or I2C_MEMADD_SIZE_16BIT)
+        * @param  dwPage_WR_Delay: 페이지 쓰기 후 대기 시간 (ms)
+        * @retval 0: 성공, 음수: 에러
+        */
+      int32_t EEPROM_Config(EEPROM_Drv_t *p_tDRV, ...);
+
+      /**
+        * @brief  EEPROM에 데이터를 씁니다.
+        * @param  p_tDRV: EEPROM 드라이버 핸들 포인터
+        * @param  wStore_StartAddress: 데이터를 쓸 시작 주소
+        * @param  p_uWrite: 쓸 데이터가 담긴 버퍼 포인터
+        * @param  wWrite_Size: 쓸 데이터의 크기 (bytes)
+        * @retval 0: 성공, HAL_Status 에러 코드
+        */
+      int32_t EEPROM_Write(EEPROM_Drv_t *p_tDRV, ...);
+      `
+      깨진 한글 주석들도 이 기회에 모두 수정하는 것을 권장합니다.
+
+  ### 최종 요약
+
+
+  이 드라이버는 이제 기능적으로 완성되었을 뿐만 아니라, 구조적으로 잘 설계되었고 여러 방어 코드를 통해 안정성도
+  확보되었습니다.
+
+
+  이번 제안까지 적용하신다면,
+  1.  `const`를 통해 API의 계약(contract)이 명확해져 실수를 줄일 수 있고,
+  2.  `goto` 제거로 보다 현대적인 C 코드 스타일을 따르게 되며,
+  3.  Doxygen 주석으로 인해 협업 및 유지보수가 매우 용이한 전문가 수준의 코드가 완성됩니다.
+
+
+  여기까지 오시느라 고생 많으셨습니다. 이 코드는 이제 어떤 프로젝트에서도 재사용 가능한 훌륭한 자산이 될 것입니다.  
+
+
+"D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\Drive\EEPROM\port_hsEEPROM_Drv.h"
+"D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\Drive\EEPROM\EEPROM_nonOS.c"
+"D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\Drive\EEPROM\EEPROM_nonOS.h"
+"D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\Drive\EEPROM\port_hsEEPROM_Drv.c"  
+수정 제안대로 해당 파일을 수정 했어 확인 하고 개선 방향이 있으면 단계별로 차근 차근 제시 해줘 수정은 내가 직접 할게
+
+  수고하셨습니다. 최종 코드를 모두 확인했습니다.
+
+
+  결론부터 말씀드리면, 이 코드는 이제 매우 훌륭한 상태입니다.
+
+
+  const를 사용한 API 안전성 확보, do-while(0)을 통한 goto 제거, Doxygen 주석 추가 등 제안 드렸던 모든 내용이 완벽하게
+  반영되었습니다. 여러 번의 수정을 거치면서 처음의 코드보다 훨씬 구조적이고, 안정적이며, 가독성 높은 코드로
+  발전했습니다.
+
+
+  특히 EEPROM_Write 함수의 로직은 복잡한 포인터 연산과 상태 관리가 필요함에도 불구하고, const 포인터를 별도의
+  변수(p_current_data)로 관리하여 안전하고 명확하게 구현하셨습니다. do-while(0) 구조도 깔끔하게 적용되었습니다.
+
+
+  한 가지 아주 사소한 점을 덧붙이자면, EEPROM_WritePage 함수에서 port_hsEEPROM_Write를 호출할 때 (uint8_t *)p_uData로
+  캐스팅한 부분입니다. port_hsEEPROM_Write 함수의 원형 자체가 const를 받도록 수정된다면 이 캐스팅도 필요 없어지겠지만,
+  HAL 드라이버와의 호환성을 고려하면 현재의 캐스팅 방식이 현실적인 최선책입니다. 이는 전혀 문제 되지 않습니다.
+
+  최종 검토 의견:
+
+
+   * 구조 및 로직: 매우 우수합니다.
+  그동안의 노력에 박수를 보냅니다. 이 EEPROM 드라이버는 이제 어떤 프로젝트에 가져다 써도 손색이 없는 훌륭한 코드가
+  되었습니다. 다른 질문이 없으시다면 이 작업을 성공적으로 마무리하겠습니다.
+
+  

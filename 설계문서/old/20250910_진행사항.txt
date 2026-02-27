@@ -1,0 +1,1339 @@
+╭───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\User_Main.c"의 User_Main()에 초기화 코드를 제시   │
+│    해주고 설명 해줘, 작업은 내가 직접 할게                                                                            │
+╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. 우리가 함께 정립한 계층적 아키텍처에 따라, User_Main.c 파일에 들어갈 시스템 초기화 코드를 제시하고 각 단계의
+  역할을 설명해 드리겠습니다.
+
+
+  이 코드는 시스템의 모든 소프트웨어 모듈을 올바른 순서에 따라 깨우는, 애플리케이션의 실질적인 시작점 역할을 합니다.
+
+  ---
+
+  ### User_Main.c 수정 제안 코드
+
+
+  `c
+  /**
+    ****************************************
+    * @file           : User_Main.c
+    * @brief          : 사용자 애플리케이션의 메인 진입점 및 초기화
+    ****************************************
+    */
+  / Includes ------------------------------------------------------------------/
+  #include "User_Main.h"
+
+  // L0 - 하드웨어 및 공용 모듈
+  #include "Common_HAL.h"
+  #include "hsDebug_MSG.h"
+
+  // L2 - 각 기능 모듈의 인터페이스 헤더
+  #include "SystemData.h"
+  #include "Storage_Interface.h"
+  #include "Display_Interface.h"
+  #include "Input_Interface.h"
+  #include "Analysis_Interface.h"
+  #include "SequenceManager_Interface.h"
+  #include "Main_Communication_App.h" // (L2 인터페이스가 있다면 그것을 포함)
+  #include "hsDEBUG_UART_CLI_App.h"
+
+
+  / Private function prototypes -----------------------------------------------/
+  static void System_Init(void);
+
+
+  /**
+    * @brief  사용자 애플리케이션의 메인 진입점입니다.
+    * @note   이 함수는 main()에서 RTOS 스케줄러가 시작되기 전에 호출됩니다.
+    */
+  void User_Main(void)
+  {
+      // 1. 시스템의 모든 소프트웨어 모듈을 초기화합니다.
+      System_Init();
+
+      // 2. (필요시) 다른 전역적인 초기화 수행
+      hsDebug_MSG("\n\n* All Modules Initialized. Starting RTOS Scheduler. *\n");
+  }
+
+
+  /**
+    * @brief  모든 소프트웨어 애플리케이션 모듈을 초기화합니다.
+    * @note   초기화 순서는 모듈 간의 의존성을 고려하여 매우 중요합니다.
+    */
+  static void System_Init(void)
+  {
+      // --- 1단계: 가장 낮은 레벨의 드라이버 및 공용 모듈 초기화 ---
+      hsHW_Config(); // HAL 드라이버 핸들 재매핑 등 하드웨어 관련 설정
+      hsDEBUG_UART_CLI_App_Config(); // 디버그 CLI 기능 초기화 (메시지 출력용)
+      hsDebug_MSG_Config(hsDEBUG_UART_TX_String); // 디버그 메시지 출력 스트림 연결
+
+      hsDebug_MSG("[INIT] Low Level Drivers...OK\n");
+
+      // --- 2단계: 시스템의 핵심 데이터 관리 모듈 초기화 ---
+      // 다른 모든 모듈이 공유 데이터에 접근하기 전에 반드시 먼저 초기화되어야 합니다.
+      SystemData_Init();
+      hsDebug_MSG("[INIT] SystemData Service...OK\n");
+
+      // --- 3단계: 스토리지 모듈 초기화 및 설정 값 로딩 ---
+      // 다른 모듈들이 동작에 필요한 설정 값을 사용하기 전에,
+      // EEPROM에서 설정 값을 읽어 SystemData의 RAM 캐시에 로드하는 작업이 선행되어야 합니다.
+      Storage_Interface_Init(); // Storage 태스크 생성
+      Storage_LoadConfiguration(); // EEPROM -> SystemData RAM 캐시로 설정 로딩
+      hsDebug_MSG("[INIT] Storage Service & Config Load...OK\n");
+
+      // --- 4단계: 나머지 애플리케이션 모듈 초기화 ---
+      // 이제 각 모듈은 SystemData를 통해 안전하게 설정 값을 읽어 자신을 초기화할 수 있습니다.
+      Display_Interface_Init();
+      hsDebug_MSG("[INIT] Display Service...OK\n");
+
+      IDDD_Input_Interface_Init();
+      hsDebug_MSG("[INIT] Input Service...OK\n");
+
+      Analysis_Interface_Init();
+      hsDebug_MSG("[INIT] Analysis Service...OK\n");
+
+      SequenceManager_Interface_Init();
+      hsDebug_MSG("[INIT] SequenceManager Service...OK\n");
+
+      Main_Com_App_Config(); // (L2 인터페이스가 있다면 그 함수로 대체)
+      hsDebug_MSG("[INIT] Communication Service...OK\n");
+
+      // --- 5단계: 모든 초기화 완료 ---
+      // 이제 모든 태스크가 생성되었고, FreeRTOS 스케줄러가 시작될 준비가 되었습니다.
+  }
+
+╭────────────────────────────────────────────────────╮
+│  > Storage_LoadConfiguration()은 어디에 있는거지?  │
+╰────────────────────────────────────────────────────╯
+
+✦ Storage_LoadConfiguration() 함수는 우리가 함께 설계한 Storage_Interface 모듈 안에 직접 구현해야 하는 함수입니다.
+
+  따라서 이 함수는 아래 파일에 위치하게 됩니다.
+
+
+   * 함수 선언 (Declaration):
+  이 함수의 역할은 시스템이 부팅될 때 단 한 번 호출되어, 다음과 같은 동기적인(Synchronous) 작업을 수행하는 것입니다.
+
+
+   1. EEPROM에서 설정 값 블록을 직접 읽어옵니다.
+  이 함수가 System_Init()에서 먼저 실행되어야, 다른 모든 모듈들이 동작에 필요한 설정 값을 SystemData로부터 안전하게 읽어갈
+  수 있습니다.
+
+
+  혹시 해당 함수에 대한 코드가 필요하시면 다시 제시해 드릴 수 있습니다.
+
+╭──────────────────────────────────────────────────────────────────╮
+│  > SystemData_LoadAllSettingsFromROM()를 호출 하면 안 되는건가?  │
+╰──────────────────────────────────────────────────────────────────╯
+
+✦ 네, 또 한 번 아키텍처의 핵심을 찌르는 좋은 질문입니다.
+
+  결론부터 말씀드리면, System_Init()에서 SystemData_LoadAllSettingsFromROM()을 직접 호출하는 것은 권장하지 않습니다.
+
+
+  두 함수의 역할과 책임이 미묘하지만 매우 중요하게 다르기 때문입니다.
+
+  ### SystemData vs Storage 모듈의 역할
+
+
+   * `SystemData` 모듈의 책임: RAM에 있는 데이터의 관리자
+   * `Storage` 모듈의 책임: EEPROM과 같은 물리 저장소의 관리자
+  왜 직접 호출하면 안 되는가? (역할 침범)
+   * SystemData_LoadAllSettingsFromROM() 함수는 내부적으로 EEPROM 드라이버(hsEEPROM_Read())를 직접 호출해야 합니다.
+  가장 이상적인 데이터 흐름은 각 모듈이 자신의 역할에만 충실하도록 만드는 것입니다.
+
+
+   1. `System_Init()` (지시자):
+   2. `Storage_LoadConfiguration()` (실행자):
+   3. `SystemData` 모듈 (수령자):
+  이 구조에서는 SystemData가 EEPROM의 존재 자체를 알 필요가 없어집니다. 나중에 저장 매체를 EEPROM에서 다른 Flash 메모리로
+  바꾸더라도, Storage 모듈 내부만 수정하면 될 뿐 SystemData 모듈은 전혀 수정할 필요가 없어집니다.
+
+
+  이것이 바로 모듈의 결합도(Coupling)는 낮추고, 응집도(Cohesion)는 높이는 좋은 아키텍처 설계입니다. 따라서
+  Storage_LoadConfiguration() 함수를 별도로 두는 것이 더 견고하고 유연한 구조입니다.
+
+╭──────────────────────────────────────────────────╮
+│  > Storage_LoadConfiguration() 코드를 제시 해줘  │
+╰──────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. Storage_Interface.c 파일에 구현될 Storage_LoadConfiguration() 함수의 전체 코드를 제시하고 설명해
+  드리겠습니다.
+
+
+  이 함수는 시스템 부팅 시 System_Init()에서 단 한 번 호출되어, EEPROM에 저장된 설정 값을 SystemData의 RAM 캐시로 로드하는
+  중요한 역할을 합니다.
+
+  ### Storage_Interface.c 제시 코드
+
+
+  `c
+  /**
+    ****************************************
+    * @file           : Storage_Interface.c
+    * @brief          : 스토리지 L2 인터페이스 구현
+    ****************************************
+    */
+  / Includes ------------------------------------------------------------------/
+  #include "Storage_Interface.h"
+  #include "Storage_App.h"
+  #include "SystemData.h"
+
+  // 실제 EEPROM 드라이버 헤더를 포함해야 합니다. (가정)
+  // #include "hsEEPROM_Drv.h"
+
+  / Private Defines -----------------------------------------------------------/
+  // 설정 값이 저장될 EEPROM의 고정 주소
+  #define EEPROM_ADDR_CONFIGURATION   0x0000
+
+  // EEPROM에 저장된 데이터가 유효한지 확인하기 위한 고유한 값 (Magic Number)
+  // 이 값은 아무 의미 없는 임의의 숫자입니다.
+  #define CONFIG_MAGIC_NUMBER         0x1A2B3C4D
+
+  / Private variables ---------------------------------------------------------/
+  // L2 인터페이스가 내부적으로 저장할 L3 큐 핸들
+  static QueueHandle_t g_storage_queue_handle = NULL;
+
+
+  / Public function implementations -------------------------------------------/
+
+  /**
+   * @brief Storage 시스템을 초기화합니다. (내부적으로 L3 태스크를 생성)
+   */
+  int32_t Storage_Interface_Init(void)
+  {
+      // L3의 태스크 생성 함수를 호출합니다.
+      // Storage 태스크는 중요도가 낮으므로 낮은 우선순위를 부여합니다.
+      if (Storage_App_CreateTask(STORAGE_APP_PRIO, STORAGE_APP_MEM) != 0)
+      {
+          return -1; // L3 태스크 생성 실패
+      }
+
+      // 생성된 큐의 핸들을 한번만 가져와서 내부 변수에 저장합니다.
+      g_storage_queue_handle = Storage_App_GetQueueHandle();
+      if (g_storage_queue_handle == NULL)
+      {
+          return -2; // 큐 핸들을 가져오기 실패
+      }
+
+      return 0;
+  }
+
+  /**
+   * @brief [동기] EEPROM에서 설정 값을 읽어 SystemData 캐시에 로드합니다.
+   * @note  시스템 부팅 시 다른 모듈이 초기화되기 전에 한 번만 호출되어야 합니다.
+   *        이 함수는 EEPROM 읽기로 인해 잠시 Block 될 수 있습니다.
+   */
+  int32_t Storage_LoadConfiguration(void)
+  {
+      SystemConfig_t config_from_eeprom;
+      int32_t read_result;
+
+      // 1. EEPROM의 고정 주소에서 설정 값 블록 전체를 직접 읽어옵니다.
+      //    실제 구현 시에는 아래 주석을 풀고 실제 드라이버 함수를 사용해야 합니다.
+      // read_result = hsEEROM_Read(&g_eeprom_handle, EEPROM_ADDR_CONFIGURATION,
+      //                            (uint8_t*)&config_from_eeprom, sizeof(SystemConfig_t));
+      read_result = 0; // 임시로 성공 처리
+
+      if (read_result != 0)
+      {
+          // EEPROM 읽기 실패 처리
+          // 안전을 위해 기본값으로 설정하고 넘어갑니다.
+          config_from_eeprom.magic_number = 0; // 유효하지 않은 값으로 만듦
+      }
+
+      // 2. 읽어온 데이터가 유효한지 매직 넘버로 확인합니다.
+      if (config_from_eeprom.magic_number == CONFIG_MAGIC_NUMBER)
+      {
+          // 3a. 유효하다면, 이 데이터를 SystemData의 RAM 캐시로 로드합니다.
+          SystemData_SetAllSettings(&config_from_eeprom);
+          hsDebug_MSG("[STORAGE] Configuration loaded from EEPROM.\n");
+      }
+      else
+      {
+          // 3b. 유효하지 않다면 (최초 부팅 또는 데이터 손상), 코드에 정의된 기본값을 생성합니다.
+          hsDebug_MSG("[STORAGE] No valid config found. Loading defaults.\n");
+          SystemConfig_t default_config = {
+              .led1_brightness = 300,
+              .led2_brightness = 300,
+              .photodiode_offset = 0,
+              // ... 다른 모든 설정의 기본값 ...
+              .magic_number = CONFIG_MAGIC_NUMBER // 유효한 데이터임을 표시
+          };
+
+          // 4. 기본값을 SystemData의 RAM 캐시에 먼저 로드합니다.
+          SystemData_SetAllSettings(&default_config);
+
+          // 5. 이 기본값을 다음 부팅을 위해 EEPROM에 저장하도록 '비동기' 요청을 보냅니다.
+          Storage_TriggerSaveConfiguration();
+      }
+
+      return 0;
+  }
+
+  /**
+   * @brief [비동기] EEPROM에 시스템 설정 값을 저장하도록 '신호'를 보냅니다.
+   */
+  int32_t Storage_TriggerSaveConfiguration(void)
+  {
+      if (g_storage_queue_handle == NULL) return -1;
+
+      StorageCmd_t cmd;
+      cmd.data_type = STORAGE_DATA_TYPE_CONFIGURATION;
+      // 데이터 없이 타입만 전달
+
+      if (xQueueSend(g_storage_queue_handle, &cmd, 0) != pdPASS)
+      {
+          return -3; // 큐 전송 실패
+      }
+      return 0;
+  }
+
+  // ... (Storage_SaveTestResult 등 다른 인터페이스 함수들) ...
+
+  `
+
+  ### 코드 설명
+
+
+   1. `Storage_LoadConfiguration()` 함수:
+   2. `Storage_TriggerSaveConfiguration()` 함수:
+   
+   
+╭─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\SystemData.h"                              │
+│    "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\SystemData.c"                              │
+│    "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\Storage_Interface.h"                       │
+│    "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\Storage_Interface.c"                       │
+│    "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L3_Application\Storage_App.c"                           │
+│    "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L3_Application\Storage_App.h"                           │
+│    EEPROM에 저정 되는 Setting 데이터는 SystemData.c의 g_rom_cache[]로 로딩 되어야 하는데                                    │
+│    Storage 관련 인터페이스는 Storage_Interface.c에 구현 되어야 한다. 어떻게 코딩 하는 것에 좋은지 코드를 제시 해주고 설명   │
+│    해줘                                                                                                                     │
+│    설명을 보고 내가 직접 수정 할게                                                                                          │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. 두 모듈의 역할을 명확히 분리하면서, EEPROM의 설정 값을 SystemData의 g_rom_cache로 로딩하고 다시 저장하는
+  가장 이상적인 코드 구조를 각 파일별로 제시하고 상세히 설명해 드리겠습니다.
+
+
+  이 설계는 느슨한 결합(Loose Coupling)을 목표로 합니다. 즉, SystemData는 EEPROM의 존재를 전혀 알 필요가 없고, Storage는
+  데이터가 RAM에서 어떻게 사용되는지 알 필요가 없도록 하여, 각 모듈의 독립성과 재사용성을 극대화하는 방식입니다.
+
+  ---
+
+  ### 1. SystemData.h / SystemData.c (데이터 캐시 관리자)
+
+
+  이 모듈의 책임은 RAM에 있는 `g_rom_cache`를 관리하고, 다른 모듈에 빠르고 안전한 접근 방법을 제공하는 것입니다.
+
+  #### SystemData.h (제시 코드)
+
+  `c
+  #ifndef SYSTEM_DATA_H_
+  #define SYSTEM_DATA_H_
+
+  #include "main.h"
+  #include "Storage_Interface.h" // SystemConfig_t 구조체를 알기 위해 포함
+
+  // --- 기존 함수 선언 ---
+  void SystemData_Init(void);
+  int32_t SystemData_Read(uint16_t address, uint32_t *p_dwData);
+  int32_t SystemData_Write(uint16_t address, uint32_t dwData);
+  int32_t SystemData_RunTransaction(void (p_TransactionFunc)(void ), void *p_vContext);
+
+  // --- 설정 값 관리를 위한 함수 추가 ---
+
+  /**
+   * @brief SystemData의 ROM 캐시 전체를 인자로 받은 구조체로 덮어씁니다.
+   * @note  Storage 모듈이 EEPROM에서 읽어온 데이터를 캐시에 로드할 때 사용합니다.
+   */
+  void SystemData_SetAllSettings(const SystemConfig_t *p_config);
+
+  /**
+   * @brief SystemData의 ROM 캐시 전체를 인자로 받은 구조체 포인터에 복사합니다.
+   * @note  Storage 모듈이 EEPROM에 데이터를 쓰기 직전에 최신 캐시 내용을 가져갈 때 사용합니다.
+   */
+  void SystemData_GetAllSettings(SystemConfig_t *p_config);
+
+  #endif / SYSTEM_DATA_H_ /
+  `
+
+  #### SystemData.c (제시 코드)
+
+  `c
+  #include "SystemData.h"
+  #include "string.h" // memcpy 사용
+
+  // ... (g_System_Data_mutex, g_rom_cache 등 내부 변수 선언) ...
+  // ... (Init, Read, Write, RunTransaction 함수 구현) ...
+
+  // --- 추가된 함수 구현 ---
+
+  void SystemData_SetAllSettings(const SystemConfig_t *p_config)
+  {
+      if (p_config == NULL) return;
+
+      if (xSemaphoreTakeRecursive(g_System_Data_mutex, pdMS_TO_TICKS(100)) == pdTRUE)
+      {
+          // 외부에서 받은 데이터로 내부 캐시를 통째로 덮어쓰기
+          memcpy(g_rom_cache, p_config, sizeof(SystemConfig_t));
+          xSemaphoreGiveRecursive(g_System_Data_mutex);
+      }
+  }
+
+  void SystemData_GetAllSettings(SystemConfig_t *p_config)
+  {
+      if (p_config == NULL) return;
+
+      if (xSemaphoreTakeRecursive(g_System_Data_mutex, pdMS_TO_TICKS(100)) == pdTRUE)
+      {
+          // 내부 캐시 데이터를 외부로 통째로 복사해주기
+          memcpy(p_config, g_rom_cache, sizeof(SystemConfig_t));
+          xSemaphoreGiveRecursive(g_System_Data_mutex);
+      }
+  }
+  `
+
+  ---
+
+  ### 2. Storage_Interface.h / Storage_Interface.c (스토리지 작업 지시자)
+
+
+  이 모듈의 책임은 다른 모듈에게 EEPROM 관련 기능을 사용할 수 있는 표준 API를 제공하고, 실제 작업은 Storage_App에 위임하는
+  것입니다.
+
+  #### Storage_Interface.h (제시 코드)
+
+  `c
+  #ifndef STORAGE_INTERFACE_H_
+  #define STORAGE_INTERFACE_H_
+
+  #include <stdint.h>
+
+  // 설정 값 구조체 정의
+  typedef struct {
+      uint32_t led1_brightness;
+      uint32_t led2_brightness;
+      // ... 다른 설정 값들 ...
+      uint32_t magic_number; // 데이터 유효성 검사용
+  } SystemConfig_t;
+
+  // ... (TestResultData_t, StorageDataType_t 등 다른 정의) ...
+
+  // --- 함수 선언 ---
+  int32_t Storage_Interface_Init(void);
+
+  /**
+   * @brief [동기] EEPROM에서 설정 값을 읽어 SystemData 캐시에 로드합니다.
+   * @note  시스템 부팅 시 한 번만 호출되어야 합니다.
+   */
+  int32_t Storage_LoadConfiguration(void);
+
+  /**
+   * @brief [비동기] 현재 SystemData 캐시의 설정 값을 EEPROM에 저장하도록 요청합니다.
+   */
+  int32_t Storage_TriggerSaveConfiguration(void);
+
+  // ... (SaveTestResult 등 다른 함수) ...
+
+  #endif / STORAGE_INTERFACE_H_ /
+  `
+
+  #### Storage_Interface.c (제시 코드)
+
+  `c
+  #include "Storage_Interface.h"
+  #include "Storage_App.h"
+  #include "SystemData.h"
+  // #include "hsEEPROM_Drv.h" // 실제 EEPROM 드라이버
+
+  #define EEPROM_ADDR_CONFIGURATION   0x0000
+  #define CONFIG_MAGIC_NUMBER         0x1A2B3C4D
+
+  static QueueHandle_t g_storage_queue_handle = NULL;
+
+  // ... (Storage_Interface_Init 함수 구현) ...
+
+  int32_t Storage_LoadConfiguration(void)
+  {
+      SystemConfig_t config_from_eeprom;
+
+      // 1. EEPROM에서 데이터를 직접 읽어옵니다.
+      // hsEEPROM_Read(..., (uint8_t*)&config_from_eeprom, ...);
+
+      // 2. 데이터가 유효한지 확인합니다.
+      if (config_from_eeprom.magic_number == CONFIG_MAGIC_NUMBER)
+      {
+          // 3a. 유효하면, SystemData 캐시를 업데이트합니다.
+          SystemData_SetAllSettings(&config_from_eeprom);
+      }
+      else
+      {
+          // 3b. 유효하지 않으면, 기본값을 생성합니다.
+          SystemConfig_t defaults = { .led1_brightness = 300, .magic_number = CONFIG_MAGIC_NUMBER };
+
+          // 4. 기본값으로 SystemData 캐시를 먼저 업데이트하고,
+          SystemData_SetAllSettings(&defaults);
+
+          // 5. 이 기본값을 EEPROM에 저장하도록 비동기 요청을 보냅니다.
+          Storage_TriggerSaveConfiguration();
+      }
+      return 0;
+  }
+
+  int32_t Storage_TriggerSaveConfiguration(void)
+  {
+      if (g_storage_queue_handle == NULL) return -1;
+
+      StorageCmd_t cmd;
+      cmd.data_type = STORAGE_DATA_TYPE_CONFIGURATION;
+
+      if (xQueueSend(g_storage_queue_handle, &cmd, 0) != pdPASS) {
+          return -3; // 큐 전송 실패
+      }
+      return 0;
+  }
+  `
+
+  ---
+
+  ### 3. Storage_App.h / Storage_App.c (백그라운드 실제 작업자)
+
+
+  이 모듈의 책임은 느린 EEPROM 쓰기 작업을 다른 태스크에 영향을 주지 않고 백그라운드에서 처리하는 것입니다.
+
+  #### Storage_App.h (제시 코드)
+
+  `c
+  #ifndef STORAGE_APP_H_
+  #define STORAGE_APP_H_
+
+  #include "FreeRTOS.h"
+  #include "queue.h"
+  #include "Storage_Interface.h"
+
+  // L3 태스크와 L2 인터페이스가 주고받을 명령 구조체
+  typedef struct {
+      StorageDataType_t data_type;
+      // 설정 저장 요청은 데이터 페이로드가 필요 없음
+      // TestResultData_t test_result;
+  } StorageCmd_t;
+
+  // --- 함수 선언 ---
+  int32_t Storage_App_CreateTask(uint32_t priority, uint16_t stack_size_words);
+  QueueHandle_t Storage_App_GetQueueHandle(void);
+
+  #endif / STORAGE_APP_H_ /
+  `
+
+
+  Storage_App.c (제시 코드)
+  `c
+  #include "Storage_App.h"
+  #include "task.h"
+  #include "SystemData.h" // SystemData 모듈을 직접 호출하기 위해 포함
+  // #include "hsEEPROM_Drv.h"
+
+  // ... (g_storage_queue, g_storage_task_handle 등 변수 선언) ...
+  // ... (CreateTask, GetQueueHandle 함수 구현) ...
+
+  static void Storage_App_Task(void *p_vParam)
+  {
+      // ... (테스트 번호 초기화 등) ...
+
+      for(;;)
+      {
+          StorageCmd_t received_cmd;
+          if (xQueueReceive(g_storage_queue, &received_cmd, portMAX_DELAY) == pdPASS)
+          {
+              if (received_cmd.data_type == STORAGE_DATA_TYPE_CONFIGURATION)
+              {
+                  // 1. 설정 저장 신호를 받으면, SystemData로부터 최신 설정 값을 가져옵니다.
+                  SystemConfig_t config_to_save;
+                  SystemData_GetAllSettings(&config_to_save);
+
+                  // 2. 가져온 데이터를 EEPROM에 쓰는 느린 작업을 수행합니다.
+                  // hsEEPROM_Write(EEPROM_ADDR_CONFIGURATION, (uint8_t*)&config_to_save, ...);
+              }
+              // else if (received_cmd.data_type == STORAGE_DATA_TYPE_TEST_RESULT) { ... }
+          }
+      }
+  }
+  `
+
+  ### 전체 동작 설명
+
+
+   * 부팅 시 (로딩): System_Init이 Storage_LoadConfiguration을 호출합니다. 이 함수는 EEPROM을 직접 읽고, 그 결과를
+     SystemData_SetAllSettings를 통해 SystemData의 RAM 캐시에 밀어 넣습니다. 모든 작업이 동기적으로(순서대로) 실행되어, 다른
+     모듈들이 시작하기 전에 설정 값 준비가 완료됩니다.
+   * 동작 중 (저장):
+  이 구조는 각 모듈의 역할을 명확히 분리하여, 시스템의 유연성과 유지보수성을 극대화하는 매우 견고한 설계 방식입니다.
+   
+   
+   
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > Storage코드가 SystemData에 종속 되고 g_rom_cach[] 배열을 Storage코드로 가저가고 싶어 그래야 코드가 읽기가 좋을 것 같  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. 코드를 읽기 좋게 만들기 위해 Storage 모듈이 g_rom_cache를 직접 소유하고 관리하는 방식으로 변경하고 싶다는
+  의견으로 이해했습니다.
+
+  이것은 매우 훌륭한 아키텍처 개선 제안입니다.
+
+
+  말씀하신 대로 구조를 변경하면, Storage 모듈이 "설정 값 관리자(Settings Manager)" 로서의 역할과 책임이 매우 명확해져 코드
+  전체의 가독성과 응집도가 크게 향상됩니다.
+
+
+  이 새로운 설계에 맞춰, 6개 파일의 전체 코드를 다시 제시하고 어떻게 동작하는지 설명해 드리겠습니다.
+
+  ### 새로운 아키텍처 설명
+
+
+   1. `SystemData` 모듈의 역할 (단순화)
+   2. `Storage` 모듈의 역할 (책임 강화)
+  `c
+  #ifndef SYSTEM_DATA_H_
+  #define SYSTEM_DATA_H_
+
+  #include "main.h"
+  #include "IDDD_DBA_RegisterAddress.h"
+
+  // --- 함수 선언 ---
+  void SystemData_Init(void);
+  int32_t SystemData_Read(uint16_t address, uint32_t *p_dwData);
+  int32_t SystemData_Write(uint16_t address, uint32_t dwData);
+  // ... (RunTransaction 함수는 필요하다면 유지) ...
+
+  #endif / SYSTEM_DATA_H_ /
+  `
+
+  #### SystemData.c (제시 코드)
+
+  `c
+  #include "SystemData.h"
+  #include "string.h"
+
+  // ... (g_System_Data_mutex, g_ram_database 변수 선언) ...
+
+  // --- 함수 구현 ---
+  void SystemData_Init(void) { / ... 기존과 동일 ... / }
+
+  // Read/Write 함수에서 ROM 주소 관련 로직을 모두 제거합니다.
+  int32_t SystemData_Read(uint16_t address, uint32_t *p_dwData)
+  {
+      // ... RAM 주소 처리 로직만 남김 ...
+  }
+
+  int32_t SystemData_Write(uint16_t address, uint32_t dwData)
+  {
+      // ... RAM 주소 처리 로직만 남김 ...
+  }
+  `
+
+  ---
+
+  ### 2. Storage_Interface.h / Storage_Interface.c (수정 후)
+
+
+  이제 설정 값을 직접 읽고 쓰는 API를 제공합니다.
+
+  #### Storage_Interface.h (제시 코드)
+
+  `c
+  #ifndef STORAGE_INTERFACE_H_
+  #define STORAGE_INTERFACE_H_
+
+  #include <stdint.h>
+  #include "IDDD_DBA_RegisterAddress.h" // ROM 주소 enum을 사용하기 위해 포함
+
+  // 설정 값 구조체 정의
+  typedef struct {
+      uint32_t rom_data[IDDD_DBA_REG_ADDRESS_ROM_MAX - IDDD_DBA_REG_ADDRESS_ROM_START];
+  } SystemConfig_t;
+
+  // ... (TestResultData_t, StorageDataType_t 등 다른 정의) ...
+
+  // --- 함수 선언 ---
+  int32_t Storage_Interface_Init(void);
+
+  // [동기] 부팅 시 EEPROM에서 설정을 로드
+  int32_t Storage_LoadConfiguration(void);
+
+  // [비동기] 현재 설정을 EEPROM에 저장하도록 요청
+  int32_t Storage_TriggerSaveConfiguration(void);
+
+  // [동기] RAM 캐시에서 특정 설정 값을 안전하게 읽기
+  int32_t Storage_GetSetting(uint16_t address, uint32_t *p_value);
+
+  // [동기] RAM 캐시에 특정 설정 값을 안전하게 쓰기
+  int32_t Storage_SetSetting(uint16_t address, uint32_t value);
+
+  #endif / STORAGE_INTERFACE_H_ /
+  `
+
+
+  Storage_Interface.c (제시 코드)
+  `c
+  #include "Storage_Interface.h"
+  #include "Storage_App.h" // L3 함수 호출을 위해 포함
+
+  // ... (g_storage_queue_handle, Init 함수 등) ...
+
+  int32_t Storage_LoadConfiguration(void)
+  {
+      // 이 함수는 이제 L3의 로딩 함수를 호출하는 역할만 합니다.
+      return Storage_App_LoadSettings();
+  }
+
+  int32_t Storage_TriggerSaveConfiguration(void)
+  {
+      // ... (기존과 동일하게 큐로 신호만 보냄) ...
+  }
+
+  int32_t Storage_GetSetting(uint16_t address, uint32_t *p_value)
+  {
+      // L3의 Getter 함수를 호출
+      return Storage_App_GetSetting(address, p_value);
+  }
+
+  int32_t Storage_SetSetting(uint16_t address, uint32_t value)
+  {
+      // L3의 Setter 함수를 호출
+      return Storage_App_SetSetting(address, value);
+  }
+  `
+
+  ---
+
+
+  3. Storage_App.h / Storage_App.c (수정 후)
+  `c
+  #ifndef STORAGE_APP_H_
+  #define STORAGE_APP_H_
+
+  #include "Storage_Interface.h" // L2와 공유할 구조체 사용
+
+  // --- L2가 호출할 함수들 ---
+  int32_t Storage_App_CreateTask(uint32_t priority, uint16_t stack_size_words);
+  QueueHandle_t Storage_App_GetQueueHandle(void);
+
+  // --- L2가 호출할 새로운 함수들 ---
+  int32_t Storage_App_LoadSettings(void);
+  int32_t Storage_App_GetSetting(uint16_t address, uint32_t *p_value);
+  int32_t Storage_App_SetSetting(uint16_t address, uint32_t value);
+
+  #endif / STORAGE_APP_H_ /
+  `
+
+  #### Storage_App.c (제시 코드)
+
+  `c
+  #include "Storage_App.h"
+  #include "task.h"
+  #include "string.h"
+  // #include "hsEEPROM_Drv.h"
+
+  #define EEPROM_ADDR_CONFIGURATION   0x0000
+  #define CONFIG_MAGIC_NUMBER         0x1A2B3C4D
+
+  // --- 내부 전용 변수 ---
+  static QueueHandle_t g_storage_queue = NULL;
+  static TaskHandle_t  g_storage_task_handle = NULL;
+
+  // [핵심] 설정 값 캐시와 보호용 뮤텍스를 Storage_App이 직접 소유
+  static SystemConfig_t g_config_cache;
+  static SemaphoreHandle_t g_config_mutex = NULL;
+
+  // ... (CreateTask, GetQueueHandle 함수 구현) ...
+
+  static void Storage_App_Task(void *p_vParam)
+  {
+      for(;;)
+      {
+          StorageCmd_t received_cmd;
+          if (xQueueReceive(g_storage_queue, &received_cmd, portMAX_DELAY) == pdPASS)
+          {
+              if (received_cmd.data_type == STORAGE_DATA_TYPE_CONFIGURATION)
+              {
+                  // 1. 저장 신호를 받으면, 자신의 캐시를 EEPROM에 쓴다.
+                  if (xSemaphoreTake(g_config_mutex, ...))
+                  {
+                      // hsEEPROM_Write(EEPROM_ADDR_CONFIGURATION, (uint8_t*)&g_config_cache, ...);
+                      xSemaphoreGive(g_config_mutex);
+                  }
+              }
+              // ... (테스트 결과 저장 로직) ...
+          }
+      }
+  }
+
+  // --- L2가 호출하는 새로운 함수들의 실제 구현 ---
+
+  int32_t Storage_App_LoadSettings(void)
+  {
+      // 뮤텍스가 없으면 생성
+      if (g_config_mutex == NULL) {
+          g_config_mutex = xSemaphoreCreateMutex();
+      }
+
+      // EEPROM에서 읽기
+      // hsEEPROM_Read(..., (uint8_t*)&g_config_cache, ...);
+
+      // 유효성 검사 및 기본값 처리
+      if (g_config_cache.rom_data[0] != CONFIG_MAGIC_NUMBER) {
+          // 기본값으로 g_config_cache를 채우고,
+          // Storage_TriggerSaveConfiguration()을 호출하여 EEPROM에 다시 씀
+      }
+      return 0;
+  }
+
+  int32_t Storage_App_GetSetting(uint16_t address, uint32_t *p_value)
+  {
+      if (p_value == NULL) return -1;
+      int32_t status = -2; // Address error
+
+      if (xSemaphoreTake(g_config_mutex, ...))
+      {
+          if (IS_ROM_ADDR(address)) { // IS_ROM_ADDR 매크로는 여기에 정의
+              *p_value = g_config_cache.rom_data[ROM_INDEX(address)];
+              status = 0;
+          }
+          xSemaphoreGive(g_config_mutex);
+      }
+      return status;
+  }
+
+  int32_t Storage_App_SetSetting(uint16_t address, uint32_t value)
+  {
+      int32_t status = -2; // Address error
+
+      if (xSemaphoreTake(g_config_mutex, ...))
+      {
+          if (IS_ROM_ADDR(address)) {
+              g_config_cache.rom_data[ROM_INDEX(address)] = value;
+              status = 0;
+          }
+          xSemaphoreGive(g_config_mutex);
+      }
+      return status;
+  }
+  `
+
+╭───────────────╮
+│  > 계속 해줘  │
+╰───────────────╯
+
+✦ 네, 알겠습니다. 이어서 Storage_App.c의 나머지 부분과 전체적인 설명까지 완료하겠습니다.
+
+  ### Storage_App.c (전체 코드 제시)
+
+
+  이 파일은 이제 설정 값 캐시(g_config_cache)와 보호용 뮤텍스(g_config_mutex)를 직접 소유하며, 설정 값에 대한 모든
+  처리(로딩, 읽기, 쓰기, EEPROM 동기화)를 책임지는 핵심 모듈이 됩니다.
+
+
+  `c
+  #include "Storage_App.h"
+  #include "task.h"
+  #include "string.h" // memcpy 사용
+
+  // 이 모듈이 직접 EEPROM 드라이버를 사용합니다. (가정)
+  // #include "hsEEPROM_Drv.h"
+
+  / Private Defines /
+  #define EEPROM_ADDR_CONFIGURATION   0x0000
+  #define CONFIG_MAGIC_NUMBER         0x1A2B3C4D
+
+  // 주소-인덱스 변환 매크로
+  #define IS_ROM_ADDR(addr) (addr >= IDDD_DBA_REG_ADDRESS_ROM_START && addr < IDDD_DBA_REG_ADDRESS_ROM_MAX)
+  #define ROM_INDEX(addr)   (addr - IDDD_DBA_REG_ADDRESS_ROM_START)
+
+  / Private Variables /
+  static QueueHandle_t g_storage_queue = NULL;
+  static TaskHandle_t  g_storage_task_handle = NULL;
+
+  // [핵심] 설정 값 캐시와 보호용 뮤텍스를 Storage_App이 직접 소유합니다.
+  static SystemConfig_t g_config_cache;
+  static SemaphoreHandle_t g_config_mutex = NULL;
+
+
+  / Private Function Prototypes /
+  static void Storage_App_Task(void *p_vParam);
+
+
+  / L2가 호출하는 함수들의 실제 구현 /
+
+  int32_t Storage_App_CreateTask(uint32_t priority, uint16_t stack_size_words)
+  {
+      g_storage_queue = xQueueCreate(5, sizeof(StorageCmd_t));
+      if (g_storage_queue == NULL) return -1;
+
+      // 설정 값 캐시를 보호할 뮤텍스를 생성합니다.
+      if (g_config_mutex == NULL) {
+          g_config_mutex = xSemaphoreCreateMutex();
+      }
+
+      BaseType_t status = xTaskCreate(Storage_App_Task, "StorageApp", stack_size_words, NULL,
+                                      priority, &g_storage_task_handle);
+      if (status != pdPASS) return -2;
+
+      return 0;
+  }
+
+  QueueHandle_t Storage_App_GetQueueHandle(void)
+  {
+      return g_storage_queue;
+  }
+
+  int32_t Storage_App_LoadSettings(void)
+  {
+      // EEPROM에서 데이터를 읽어 g_config_cache에 저장합니다.
+      // hsEEPROM_Read(EEPROM_ADDR_CONFIGURATION, (uint8_t*)&g_config_cache, sizeof(SystemConfig_t));
+
+      // 데이터 유효성 검사
+      if (g_config_cache.rom_data[ROM_INDEX(IDDD_DBA_REG_ADDRESS_ROM_START)] != CONFIG_MAGIC_NUMBER)
+      {
+          // 유효하지 않으면 기본값으로 캐시를 채웁니다.
+          g_config_cache.rom_data[ROM_INDEX(IDDD_DBA_REG_ADDRESS_ROM_START)] = CONFIG_MAGIC_NUMBER;
+          g_config_cache.rom_data[ROM_INDEX(IDDD_DBA_REG_ROM_LED1)] = 300;
+          // ... 다른 모든 기본값 설정 ...
+
+          // 기본값을 EEPROM에 저장하도록 요청합니다.
+          Storage_TriggerSaveConfiguration();
+      }
+      return 0;
+  }
+
+  int32_t Storage_App_GetSetting(uint16_t address, uint32_t *p_value)
+  {
+      if (p_value == NULL) return -1;
+      int32_t status = -2; // Address error
+
+      if (xSemaphoreTake(g_config_mutex, pdMS_TO_TICKS(100)) == pdTRUE)
+      {
+          if (IS_ROM_ADDR(address)) {
+              *p_value = g_config_cache.rom_data[ROM_INDEX(address)];
+              status = 0;
+          }
+          xSemaphoreGive(g_config_mutex);
+      }
+      return status;
+  }
+
+  int32_t Storage_App_SetSetting(uint16_t address, uint32_t value)
+  {
+      int32_t status = -2; // Address error
+
+      if (xSemaphoreTake(g_config_mutex, pdMS_TO_TICKS(100)) == pdTRUE)
+      {
+          if (IS_ROM_ADDR(address)) {
+              g_config_cache.rom_data[ROM_INDEX(address)] = value;
+              status = 0;
+          }
+          xSemaphoreGive(g_config_mutex);
+      }
+      return status;
+  }
+
+
+  / 내부 태스크 구현 /
+
+  static void Storage_App_Task(void *p_vParam)
+  {
+      // ... (필요시 테스트 결과 저장을 위한 초기화) ...
+
+      for(;;)
+      {
+          StorageCmd_t received_cmd;
+          if (xQueueReceive(g_storage_queue, &received_cmd, portMAX_DELAY) == pdPASS)
+          {
+              if (received_cmd.data_type == STORAGE_DATA_TYPE_CONFIGURATION)
+              {
+                  // 1. 설정 저장 신호를 받으면, 자신의 캐시를 EEPROM에 씁니다.
+                  if (xSemaphoreTake(g_config_mutex, pdMS_TO_TICKS(1000)) == pdTRUE)
+                  {
+                      // hsEEPROM_Write(EEPROM_ADDR_CONFIGURATION, (uint8_t*)&g_config_cache, sizeof(SystemConfig_t));
+                      xSemaphoreGive(g_config_mutex);
+                  }
+              }
+              // else if (received_cmd.data_type == STORAGE_DATA_TYPE_TEST_RESULT) { ... }
+          }
+      }
+  }
+  `
+
+  ---
+
+  ### 최종 아키텍처 설명
+
+
+  이제 Storage 모듈이 명실상부한 "설정 값 관리자"가 되었습니다. 전체 데이터 흐름은 다음과 같이 명확하게 정리됩니다.
+
+  #### 1. 부팅 시 설정 값 로딩 흐름
+
+
+   1. System_Init()은 Storage_Interface_Init()를 호출하여 Storage_App_Task와 관련 리소스(큐, 뮤텍스)를 생성합니다.
+   * Analysis_Task가 LED 밝기 값이 필요하면, SystemData가 아닌 Storage_GetSetting(IDDD_DBA_REG_ROM_LED1, &brightness)를
+     호출합니다.
+   1. Comm_Task가 외부에서 새로운 LED 밝기 값을 수신합니다.
+  이 구조는 사용자님께서 원하신 대로 `Storage` 모듈이 설정 값 캐시(`g_rom_cache`)를 직접 소유하며, 그 결과 코드의 역할과
+  책임이 명확해져 가독성이 크게 향상되었습니다.
+
+╭─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\SystemData.h"                          │
+│    "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\SystemData.c" 여기서 ROM 관련 내용은   │
+│    모두 제거 하고 RAM 관련 코드만 남기고                                                                                │
+│    "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\Storage_Interface.h"                   │
+│    "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\Storage_Interface.c"                   │
+│    여기에 ROM 관련 처리코드를 구현 하면 된다는 거지?                                                                    │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 정확하게 이해하셨습니다. 그것이 바로 제가 제안해 드린 새로운 아키텍처의 핵심입니다.
+
+  정리해 드리면 다음과 같습니다.
+
+
+   1. `SystemData.c` / `SystemData.h` 수정:
+   2. `Storage_Interface.c` / `Storage_Interface.h` (및 `Storage_App`) 수정:
+  이렇게 역할을 명확히 분리하면, SystemData는 실시간 데이터에만, Storage는 영구 저장 데이터에만 집중하게 되어, 사용자님께서
+  원하셨던 대로 코드의 가독성과 각 모듈의 책임이 매우 명확해지는 좋은 구조가 됩니다.
+
+
+--------------------------------------------------------------------------------------------------------------------
+회로 검토
+✦ XS3A4052의 데이터시트를 확인하여 채널 간 분리 성능에 대한 정보를 찾아보겠습니다. 잠시만 기다려주세요.
+
+
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ✓  ReadFile Component_DataSheet\XS3A4052.pdf                                                      │
+ │                                                                                                   │
+ │    Read pdf file: Component_DataSheet/XS3A4052.pdf                                                │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────╯
+✦
+  데이터시트 확인 결과, XS3A4052의 채널 간 분리 성능은 '저항(Ω)' 값이 아닌 'Crosstalk(신호 간섭)' 및
+  'Isolation(채널 차단)' 항목의 데시벨(dB) 값으로 제공됩니다.
+
+
+  상세 설명:
+
+  데이터시트 'Table 11. Additional dynamic characteristics' 섹션(13페이지)에서 다음 값을 확인했습니다.
+
+
+   * Crosstalk (Xtalk): -90 dB (주파수 100 kHz 조건)
+  이 값들은 한 채널의 신호가 다른 채널에 얼마나 적게 영향을 미치는지를 나타내는 지표입니다. -90 dB는 신호
+  간섭이 매우 적어 채널 간 분리 성능이 매우 우수함을 의미합니다.
+
+
+  따라서, 직접적인 '분리 저항' 값은 없지만, Crosstalk와 Isolation 성능을 통해 채널이 전기적으로 잘 분리되어
+  있음을 알 수 있습니다.
+
+╭────────────────────────────────────────────────────────────────────────────────────╮
+│  > 하나의 TIA에 아날로그 스위치로 Photodiode를 멀티로 연결 시 간섭 현상이 생기나?  │
+╰────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 하나의 TIA(Transimpedance Amplifier)에 아날로그 스위치를 사용하여 여러 개의 포토다이오드를 연결하면 간섭
+   현상이 발생할 가능성이 매우 높습니다. 이는 아날로그 스위치가 이상적인 부품이 아니기 때문이며, 주로 다음과
+  같은 원인으로 인해 문제가 발생합니다.
+
+  ### 간섭 현상의 주요 원인
+
+
+   1. 기생 커패시턴스 (Parasitic Capacitance) 증가:
+   2. 누설 전류 (Leakage Current) 및 채널 간 누화 (Crosstalk):
+   3. 전하 주입 (Charge Injection):
+   4. ON 저항 (On-Resistance):
+  이러한 간섭 현상을 최소화하기 위해서는 다음 사항을 고려해야 합니다.
+
+
+   1. 신중한 아날로그 스위치 선택:
+   2. 회로 설계 최적화:
+   3. 대안적인 구조:
+  결론적으로, 하나의 TIA에 아날로그 스위치로 여러 포토다이오드를 연결하는 것은 가능하지만, 스위치의
+  비이상적인 특성으로 인한 간섭 현상을 반드시 고려하여 부품을 신중하게 선택하고 회로를 최적화해야 합니다.
+  그렇지 않으면 회로가 오동작하거나 성능이 크게 저하될 수 있습니다.
+
+╭─────────────────────────────────────────────────────────╮
+│  > XS3A4052PWJ 아날로그 스위치는 간섭현상이 발생 할까?  │
+╰─────────────────────────────────────────────────────────╯
+
+✦ 네, XS3A4052 데이터시트를 기준으로 TIA(Transimpedance Amplifier)와 함께 사용했을 때 간섭 현상이 발생할지
+  분석해 보겠습니다.
+
+
+  결론부터 말씀드리면, XS3A4052는 특정 부분에서 간섭을 유발할 수 있으며, 특히 TIA 애플리케이션에는 최적의
+  선택이 아닐 가능성이 높습니다.
+
+  주요 사양을 바탕으로 한 상세 분석은 다음과 같습니다.
+
+  ### XS3A4052 주요 사양 분석 (TIA 적용 관점)
+
+
+  1. 기생 커패시턴스 (Parasitic Capacitance) - 가장 큰 문제
+   * 사양: 데이터시트 7페이지 Table 7을 보면 `CS(OFF)` (OFF-state capacitance) 값이 35 pF 입니다.
+   * 사양: 13페이지 Table 11에 Crosstalk와 Isolation(OFF-state)이 모두 -90 dB (@ 100kHz) 입니다.
+   * 사양: 6페이지 Table 6의 IS(OFF) (OFF-state leakage current)를 보면, 85°C에서 최대 ±50 nA 입니다.
+  4. 전하 주입 (Charge Injection) - 문제 소지
+   * 사양: 13페이지 Table 11의 Qinj (Charge injection) 값이 Vcc에 따라 3 pC ~ 15 pC 입니다.
+  XS3A4052는 채널 분리 성능은 매우 뛰어나지만, TIA 회로의 안정성과 대역폭에 치명적인 영향을 주는 기생
+  커패시턴스(`CS(OFF)`)가 너무 큽니다. 또한 누설 전류와 전하 주입도 무시할 수 없는 수준입니다.
+
+
+  따라서, XS3A4052는 일반적인 아날로그 신호 멀티플렉싱에는 적합할 수 있으나, 입력 커패시턴스에 매우 민감한
+  고성능 TIA 회로에 사용하기에는 부적합합니다.
+
+
+  만약 TIA와 함께 사용할 아날로그 스위치를 찾는다면, CS(OFF) 값이 수 pF 이하인 "Low Capacitance Analog
+  Switch" 또는 "Low Leakage Analog Switch"로 특화된 제품군에서 찾아보시는 것을 강력히 권장합니다.
+
+╭──────────────────────────────────────────────────╮
+│  > TMUX1108PWR는 간섭 현상이 발생 할 수 있을까?  │
+╰──────────────────────────────────────────────────╯
+
+✦ 네, TMUX1108PWR 데이터시트를 확인하여 TIA(Transimpedance Amplifier) 적용 시 간섭 현상 발생 가능성을 분석해
+  보겠습니다.
+
+  먼저 데이터시트를 확인하겠습니다.
+
+
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ✓  ReadFile datasheet\TMUX1108PWR.pdf                                                             │
+ │                                                                                                   │
+ │    Read pdf file: datasheet/TMUX1108PWR.pdf                                                       │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────╯
+✦
+  결론부터 말씀드리면, TMUX1108PWR은 민감한 TIA 회로의 포토다이오드 멀티플렉싱에 매우 적합한 아날로그
+  스위치입니다. 이전에 분석한 XS3A4052에 비해 TIA 애플리케이션에서 간섭을 일으킬 소지가 훨씬 적습니다.
+
+  데이터시트를 바탕으로 한 상세 분석은 다음과 같습니다.
+
+
+  TMUX1108PWR 주요 사양 분석 (TIA 적용 관점)
+   * 사양: 데이터시트 6페이지 DYNAMIC CHARACTERISTICS 섹션을 보면, CSOFF (Source off capacitance)는 7 pF,
+     CDOFF (Drain off capacitance)는 60 pF입니다. TIA 입력단에 연결되는 것은 소스(Sx) 핀들이므로 7 pF가
+     중요합니다.
+   * 사양: 5페이지 Electrical Characteristics 섹션의 IS(OFF) (Source off leakage current)를 보면, 25°C에서
+     Typical ±5 pA (피코암페어), 85°C에서도 최대 ±0.3 nA 수준입니다.
+  3. 전하 주입 (Charge Injection) - 매우 우수
+   * 사양: 6페이지 DYNAMIC CHARACTERISTICS 섹션의 Qc (Charge Injection) 값이 Typical -1 pC 입니다.
+  4. 채널 분리도 (Isolation) 및 누화 (Crosstalk) - 우수
+   * 사양: 6페이지 DYNAMIC CHARACTERISTICS 섹션을 보면, 1MHz에서 Off Isolation과 Crosstalk가 모두 -65 dB
+     입니다.
+  결론 및 비교
+  | 항목 | TMUX1108PWR (우수) | XS3A4052 (부적합) | 분석 (TIA 적용 관점) |
+  | :--- | :--- | :--- | :--- |
+  | OFF 커패시턴스 | 7 pF | 35 pF | 결정적 차이. TMUX1108이 TIA 안정성 및 대역폭에 훨씬 유리. |
+  | 누설 전류 | ±5 pA (Typ) | ±50 nA (Max) | TMUX1108이 1000배 이상 우수. 미세 전류 측정에 절대적으로 유리.
+  |
+  | 전하 주입 | -1 pC (Typ) | 3 ~ 15 pC | TMUX1108의 스위칭 글리치가 훨씬 작아 정밀도에 유리. |
+  | 채널 분리도 | -65 dB @ 1MHz | -90 dB @ 100kHz | XS3A4052가 더 우수하지만, TMUX1108도 충분히 좋은 성능. |
+
+
+  최종적으로 TMUX1108PWR은 낮은 커패시턴스, 극히 낮은 누설 전류, 낮은 전하 주입 특성을 가지고 있어, 여러
+  포토다이오드를 하나의 TIA로 측정하는 애플리케이션에 매우 적합한, 이상적인 아날로그 스위치라고 할 수
+  있습니다.
+
+
+  XS3A4052와 비교했을 때, TIA 회로에서 발생하는 거의 모든 잠재적 간섭 문제를 훨씬 효과적으로 억제할 수 있는
+  월등한 선택입니다.
+
+  XS3A4052로 만든 것이 간섭 발생의 주범이군 
+   
+---------------------------------------------------------------------------------------------------------------------------
+╭────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\SystemData.h"             │
+│    "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\SystemData.c"             │
+│    "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\Storage_Interface.h"      │
+│    "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\Storage_Interface.c"      │
+│    "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L3_Application\Storage_App.c"          │
+│    "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L3_Application\Storage_App.h"          │
+│    내용을 제시한 코드로 수정 했어 검토 해보고 수정 내용을 다시 제시하면서 설명 해줘 수정은 내가 직접 할게  │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. 수정하신 6개 파일을 모두 검토하고, 개선이 필요한 부분을 다시 정리하여 코드와 함께 제시하고 설명해
+  드리겠습니다.
+
+  먼저, 수정된 파일들의 내용을 읽어보겠습니다.
+
+
+ ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ✓  ReadManyFiles Will attempt to read and concatenate files using patterns:…                                       │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │    ### ReadManyFiles Result (Target Dir: `D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M`)             │
+ │                                                                                                                    │
+ │    Successfully read and concatenated content from **6 file(s)**.                                                  │
+ │                                                                                                                    │
+ │    **Processed Files:**                                                                                            │
+ │    - `USER/L2_Interface/Storage_Interface.c`                                                                       │
+ │    - `USER/L2_Interface/Storage_Interface.h`                                                                       │
+ │    - `USER/L2_Interface/SystemData.c`                                                                              │
+ │    - `USER/L2_Interface/SystemData.h`                                                                              │
+ │    - `USER/L3_Application/Storage_App.c`                                                                           │
+ │    - `USER/L3_Application/Storage_App.h`                                                                           │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+✦
+  네, 수정하신 6개 파일을 모두 꼼꼼하게 검토했습니다.
+
+
+  이전 논의를 통해 우리가 함께 설계했던 "Storage 모듈이 설정 값 캐시를 직접 소유하는" 새로운 아키텍처가 코드에 성공적으로
+  반영되었습니다. 매우 큰 진전이며, 이제 각 모듈의 역할과 책임이 훨씬 명확해졌습니다.
+
+
+  검토 결과, 새로운 구조의 핵심은 잘 구현되었지만, 코드의 안정성과 완성도를 높이기 위해 반드시 수정해야 할 몇 가지 중요한
+  논리적 오류와 버그가 발견되었습니다.
+
+  아래에 각 파일별로 수정이 필요한 부분을 코드와 함께 제시하고 설명해 드리겠습니다.
+
+  ---
+
+  ### 1. Storage_App.c
+
+
+  이 파일은 새로운 아키텍처의 핵심이므로 가장 먼저 수정해야 합니다.
+
+
+  문제점 1: g_rom_cache 포인터의 오용
+  문제점 2: 뮤텍스 잠금(Lock) 범위 오류
+  Storage_App.c (수정 제안 코드)
+  `c
+  / Private variables /
+  // ...
+  // static uint32_t *g_rom_cache; // <-- 이 포인터 변수는 완전히 삭제합니다.
+  static SystemConfig_t g_config_cache;
+  // ...
+
+  / Function Implementations /
+
+  int32_t Storage_App_LoadSettings(void)
+  {
+      int32_t dwCheck = 0;
+
+      // [수정] 캐시를 다루기 전에 뮤텍스를 잠급니다.
+      if (xSemaphoreTake(g_config_mutex, pdMS_TO_TICKS(1000)) == pdTRUE)
+      {
+          // dwCheck = hsEEPROM_Read(..., (uint8_t*)&g_config_cache, sizeof(SystemConfig_t));
+
+          // [수정] g_rom_cache 포인터 대신 g_config_cache.rom_data를 직접 사용합니다.
+          if (g_config_cache.rom_data[ROM_INDEX(IDDD_DBA_REG_ADDRESS_ROM_START)] != ROM_USE_CHECK_VAL)
+          {
+              // 기본값으로 캐시를 채웁니다.
+              Storage_SetDefaultSettings_unlocked(); // 이 함수는 이미 잠긴 상태에서 호출됩니다.
+
+              // 기본값을 EEPROM에 저장하도록 요청합니다.
+              Storage_TriggerSaveConfiguration();
+          }
+
+          // [수정] 작업이 끝나면 뮤텍스를 해제합니다.
+          xSemaphoreGive(g_config_mutex);
+      }
+      else {
+          dwCheck = -1; // Mutex Timeout
+      }
+      return dwCheck;
+  }
+
+  static void Storage_SetDefaultSettings_unlocked(void)
+  {
+      // [수정] g_rom_cache 포인터 대신 g_config_cache.rom_data를 직접 사용합니다.
+      g_config_cache.rom_data[ROM_INDEX(IDDD_DBA_REG_ADDRESS_ROM_START)] = ROM_USE_CHECK_VAL;
+      g_config_cache.rom_data[ROM_INDEX(IDDD_DBA_REG_ROM_LED1)] = 300;
+      // ...
+  }
+
+  static int32_t Storage_App_SaveSettings(void)
+  {
+      int32_t dwCheck = 0;
+
+      // [수정] g_rom_cache 포인터 관련 코드 삭제
+
+      if (xSemaphoreTake(g_config_mutex, pdMS_TO_TICKS(1000)) == pdTRUE)
+      {
+          // [수정] g_config_cache를 직접 EEPROM에 씁니다.
+          // dwCheck = hsEEROM_Write(..., (uint8_t*)&g_config_cache, sizeof(SystemConfig_t));
+          xSemaphoreGive(g_config_mutex);
+      }
+      else {
+          dwCheck = -1; // Mutex Timeout
+      }
+      return dwCheck;
+  }
+  `
+
+  ---
+
+  ### 2. SystemData.c
+
+
+  문제점: SystemData_RunTransaction의 데드락 위험
+  `c
+  // --- 내부 전용(unlocked) 함수를 먼저 정의 ---
+  static int32_t SystemData_Write_unlocked(uint16_t address, uint32_t dwData)
+  {
+      if (IS_RAM_ADDR(address)) {
+          g_ram_database[RAM_INDEX(address)] = dwData;
+          return 0;
+      }
+      return SYSDAT_ADD_ERR;
+  }
+
+  // --- 외부 공개 함수 ---
+  int32_t SystemData_Write(uint16_t address, uint32_t dwData)
+  {
+      int32_t dwCheck = SYSDAT_ACCESS_ERR;
+      if (xSemaphoreTakeRecursive(g_System_Data_mutex, ...))
+      {
+          dwCheck = SystemData_Write_unlocked(address, dwData); // 내부 함수 호출
+          xSemaphoreGiveRecursive(g_System_Data_mutex);
+      }
+      return dwCheck;
+  }
+
+  int32_t SystemData_RunTransaction(void (p_TransactionFunc)(void ), void *p_vContext)
+  {
+      if (p_TransactionFunc == NULL) return -1;
+
+      if (xSemaphoreTakeRecursive(g_System_Data_mutex, ...))
+      {
+          // 뮤텍스가 잠긴 안전한 상태에서 사용자 함수 실행
+          p_TransactionFunc(p_vContext);
+
+          xSemaphoreGiveRecursive(g_System_Data_mutex);
+          return 0;
+      }
+      return -2; // Mutex Timeout
+  }
+
+  // --- 트랜잭션 함수 예시 ---
+  // 이제 트랜잭션 함수는 뮤텍스를 잡지 않는 _unlocked 버전을 호출해야 합니다.
+  static void ChangeStateToError_Transaction(void* pContext)
+  {
+    SystemData_Write_unlocked(IDDD_DBA_REG_ADDRESS_RAM_SQ_STA, staSQ_BASE);
+    SystemData_Write_unlocked(IDDD_DBA_REG_ADDRESS_RAM_ERR_STA, staERR_BLINK);
+  }
+  `
+
+
+  이 외에 다른 파일들은 제안해 드린 아키텍처에 맞게 잘 수정되었습니다. 위에 제시된 두 가지 핵심적인 사항만 수정하시면,
+  시스템이 훨씬 더 안정적이고 예측 가능하게 동작할 것입니다.
+
+
+--------------------------------------------------------------------------------------------------------
+
+  시스템의 안정적인 시작을 위해, User_Main을 중심으로 전체 모듈의 초기화 아키텍처 설계를 완료했습니다.
+  SystemData와 Storage 모듈의 역할을 명확히 하고, 부팅 시 Storage_LoadConfiguration 함수가 EEPROM의 설정
+  값을 RAM 캐시로 먼저 로드하도록 하여 데이터 흐름의 일관성을 확보했습니다. 또한, RTOS 실행 전과 후 모두
+  안전하게 동작하는 디버깅 출력 방안을 수립하여 개발 편의성을 향상시켰습니다.
+  
+  
+    ### 하드웨어 검토 사항 요약
+
+
+  TIA 회로의 포토다이오드 멀티플렉싱에 사용된 아날로그 스위치(XS3A4052)는 높은 기생 커패시턴스로 인해 간섭을
+   유발할 가능성이 높음을 확인했습니다. 대안으로 검토한 TMUX1108PWR은 커패시턴스와 누설 전류가 매우 낮아 TIA
+   회로에 훨씬 적합하며, 간섭 문제의 효과적인 해결책이 될 수 있음을 확인했습니다.
+  
+   

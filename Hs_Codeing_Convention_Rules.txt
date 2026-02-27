@@ -1,0 +1,86 @@
+### IDDD_FW 프로젝트 코드 컨벤션
+
+#### 1. 개요
+본 문서는 `USER/App` 및 `USER/Drive` 폴더의 소스 코드를 기반으로 분석된 코드 컨벤션 및 설계 규칙을 정리한 것입니다. 코드는 계층적 아키텍처, 상태 머신, 비동기 처리 등 명확한 설계 패턴을 따르며, 일관된 네이밍 및 포매팅 규칙을 가집니다.
+
+---
+
+### 2. 아키텍처 및 설계 패턴 (Architecture & Design Patterns)
+
+*   **모듈화 및 API 분리:**
+    *   기능별로 `..._App`(애플리케이션), `..._Drv`(드라이버) 등으로 모듈이 명확하게 분리됩니다.
+    *   외부에 기능을 제공할 때는 `모듈명_Interface.h` 파일을 통해 API 함수만 노출하여 캡슐화를 지향합니다.
+
+*   **상태 머신 (State Machine) 기반 설계:**
+    *   많은 모듈의 핵심 로직이 상태 머신으로 구현되어 있습니다.
+    *   `enum`으로 상태(State)를 정의하고, `switch-case` 문을 통해 각 상태에 맞는 동작을 체계적으로 관리합니다.
+
+*   **큐(Queue)를 이용한 비동기 처리:**
+    *   모듈 간의 명령어 전달이나 데이터 처리는 순환 큐(Circular Queue)를 통해 비동기적으로 이루어집니다. (`_Put`, `_Get` 함수 사용)
+
+*   **하드웨어 추상화 계층 (Hardware Abstraction Layering):**
+    *   코드는 **Application -> User HAL -> ST HAL**의 명확한 계층 구조를 가집니다.
+    *   `User_HAL_Drv.c`는 ST의 기본 HAL 함수를 한 번 더 감싸, 프로젝트에 특화된 `HW_...` 함수들을 제공합니다.
+
+---
+
+### 3. 네이밍 컨벤션 (Naming Convention)
+
+*   **함수 (Functions):**
+    *   `모듈명_기능명` 형태의 **파스칼 케이스(PascalCase)**를 사용합니다. (예: `MainCom_App_Init`)
+    *   `static` 함수도 파스칼 케이스를 따릅니다. (예: `SystemControl_Main_CmdRun`)
+
+*   **변수 (Variables):**
+    *   **전역 변수:** `g_` 접두사를 사용합니다. (예: `g_eMainCom_State`)
+    *   **지역 변수:** `dw`(DWORD), `w`(WORD) 같은 타입 힌트 접두사를 사용하거나, 접두사 없이 카멜 케이스(camelCase)를 사용합니다.
+    *   **포인터:** `p_` 접두사를 사용합니다. (예: `p_tDrv`)
+
+*   **타입 정의 (Typedefs):**
+    *   구조체(Struct), 열거형(Enum)의 이름 끝에 `_t`를 붙입니다. (예: `MainCom_State_t`)
+
+*   **매크로 및 상수 (Macros & Constants):**
+    *   전부 대문자와 스네이크 케이스(SNAKE_CASE)를 사용합니다. (예: `MAIN_COM_RX_QUE_SZ`)
+    *   `ON`, `OFF` 매크로를 명시적으로 사용합니다.
+
+---
+
+### 4. 포매팅 (Formatting)
+
+*   **들여쓰기 (Indentation):** **2개의 스페이스(space)**를 사용합니다.
+*   **괄호 스타일 (Brace Style):** **Allman 스타일**을 주로 사용합니다. (여는 괄호 `{`를 다음 줄에 배치)
+*   **공백 (Spacing):** 연산자 양쪽, 쉼표 뒤, `if`/`while` 같은 키워드와 소괄호 `(` 사이에 공백을 추가합니다.
+
+---
+
+### 5. 임베디드 시스템 관련 규칙 (Embedded Systems Rules)
+
+*   **에러 처리 방식:**
+    *   함수는 성공 시 `0` 또는 `..._SUCCESS`를, 실패 시 음수 값의 에러 코드를 반환합니다.
+    *   치명적 오류 발생 시, `HW_Error_...` 함수가 호출되어 무한 루프에서 특정 LED를 점멸시켜 상태를 알립니다.
+
+*   **인터럽트 및 임계 영역 (Interrupts & Critical Sections):**
+    *   공유 데이터 접근 시 `__disable_irq()`와 `__enable_irq()`를 사용하여 데이터의 원자성을 보장합니다.
+
+*   **`volatile` 키워드 사용:**
+    *   인터럽트에 의해 값이 변경될 수 있는 변수에는 `volatile` 키워드를 명시적으로 사용합니다.
+
+*   **성능을 위한 직접적인 레지스터 제어:**
+    *   저수준 드라이버 코드에서는 HAL 함수 대신 `BSRR`, `BRR` 같은 레지스터를 직접 제어하여 성능을 최적화합니다.
+
+---
+
+### 6. 기타 특징 (Other Characteristics)
+
+*   **주석 (Comments):**
+    *   Doxygen 스타일(`@brief` 등)을 사용하려 하지만 내용이 비어있는 경우가 많습니다.
+    *   기능 단위로 로직을 설명하기 위해 `//---` 같은 구분선을 사용합니다.
+
+*   **파일 구조:**
+    *   헤더 파일은 `#ifndef` 헤더 가드를 사용합니다.
+    *   소스 파일은 `Includes`, `Defines`, `Externs`, `Typedefs`, `Private variables`, `Private function prototypes`, `Functions` 순서로 구성됩니다.
+
+*   **비활성 코드 관리 (`#if 0`):**
+    *   이전 버전의 코드나 테스트 코드를 삭제하는 대신 `#if 0` 블록으로 감싸 비활성 상태로 남겨둡니다.
+
+*   **한글 사용:**
+    *   주석 및 코드에 대한 설명에 한글이 적극적으로 사용됩니다.

@@ -1,0 +1,240 @@
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > 인터럽트 코드는 "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L3_Application\hsDEBUG_ │
+│    UART_CLI_App.c"의 hsDEBUG_UART_CLI_TX_DMA_CMPLT_Callback()과                                             │
+│    hsDEBUG_UART_CLI_RX_DMA_CMPLT_Callback()참고해서 다시 검토 해봐                                          │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. 인터럽트 핸들링 부분을 제가 잘못 파악했군요. 표준 HAL 콜백이 아닌, 프로젝트에 맞게 구현된
+  hsDEBUG_UART_CLI_TX_DMA_CMPLT_Callback()과 hsDEBUG_UART_CLI_RX_DMA_CMPLT_Callback() 함수를 사용하는 것이
+  맞습니다.
+
+  지적해주신 내용을 바탕으로 해당 콜백 함수들이 어떻게 동작하는지 다시 확인하고, 이를 CLI_App_Task와 올바르게
+  연동하도록 코드를 수정하겠습니다.
+
+  먼저 hsDEBUG_UART_CLI_App.c 파일에 해당 콜백 함수들이 어떻게 구현되어 있는지 다시 읽고 검토하겠습니다.
+ ╭───────────────────────────────────────────╮
+ │ ✔ ReadFile USER\\hsDEBUG_UART_CLI_App.c  │
+ ╰───────────────────────────────────────────╯
+✦ 네, 지적해주신 대로 hsDEBUG_UART_CLI_App.c 파일을 다시 확인했습니다. 제가 표준 HAL 콜백을 사용한 것이
+  잘못이었으며, 프로젝트의 하위 드라이버와 연동되는 hsDEBUG_UART_CLI_TX_DMA_CMPLT_Callback과
+  hsDEBUG_UART_CLI_RX_DMA_CMPLT_Callback을 사용하는 것이 맞습니다.
+
+  또한, 이 콜백 함수들은 HW_ReadPin_BLE_ConnectStatus() 상태에 따라 CLI 또는 BLE 로직으로 분기되는 중요한
+  부분이 있었습니다.
+
+  이 모든 내용을 반영하여, 인터럽트 처리 로직을 바로잡은 최종 코드를 다시 제시합니다.
+
+  ---
+
+  `hsDEBUG_UART_CLI_App.h` (변경 없음)
+
+   1 #ifndef HSDEBUG_UART_CLI_APP_H_
+   2 #define HSDEBUG_UART_CLI_APP_H_
+   3
+   4 #include "main.h"
+   5
+   6 // 초기화 함수
+   7 int32_t hsDEBUG_UART_CLI_App_Config(void);
+   8
+   9 #endif /* HSDEBUG_UART_CLI_APP_H_ */
+
+  ---
+
+  `hsDEBUG_UART_CLI_App.c` (인터럽트 로직 수정본)
+
+   ... first 41 lines hidden ...
+    42 void hsDEBUG_UART_CLI_TX_DMA_CMPLT_Callback(uint32_t dwPortNum);
+    43 void hsDEBUG_UART_CLI_RX_DMA_CMPLT_Callback(uint32_t dwPortNum);
+    44
+    45 // Implemented externally, but need to be declared for the logic
+    46 extern void BoTLE_UART_TX_IRQ_Handler(uint32_t dwPortNum);
+    47 extern void BoTLE_UART_RX_IRQ_Handler(uint32_t dwPortNum);
+    48 extern uint8_t HW_ReadPin_BLE_ConnectStatus(void);
+    49
+    50
+    51 /* --- Callback Functions --- */
+    52
+    53 void hsDEBUG_UART_CLI_TX_DMA_CMPLT_Callback(uint32_t dwPortNum)
+    54 {
+    55     if(HW_ReadPin_BLE_ConnectStatus())
+    56     {
+    57         BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+    58         xSemaphoreGiveFromISR(g_tx_complete_signal, &xHigherPriorityTaskWoken);
+    59         portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
+    60     }
+    61     else
+    62     {
+    63         BoTLE_UART_TX_IRQ_Handler(dwPortNum);
+    64     }
+    65 }
+    66
+    67 void hsDEBUG_UART_CLI_RX_DMA_CMPLT_Callback(uint32_t dwPortNum)
+    68 {
+    69     if(HW_ReadPin_BLE_ConnectStatus())
+    70     {
+    71         BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+    72
+    73         // Send received byte to the queue
+    74         if (xQueueSendFromISR(g_rx_char_queue, &g_uDEBUG_RD_RX_DAT, &xHigherPriorityTaskWoken)
+       != pdPASS)
+    75         {
+    76             // Queue is full, reset it to avoid blocking future inputs
+    77             xQueueReset(g_rx_char_queue);
+    78         }
+    79
+    80         // Restart 1-byte reception
+    81         if(p_tDEBUG_UART_PP_DRV != NULL)
+    82         {
+    83             port_hsDEBUG_UART_RX_Run(p_tDEBUG_UART_PP_DRV->p_PP_Drv, &g_uDEBUG_RD_RX_DAT, 1);
+    84         }
+    85
+    86         portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
+    87     }
+    88     else
+    89     {
+    90         BoTLE_UART_RX_IRQ_Handler(dwPortNum);
+    91     }
+    92 }
+    93
+    94
+    95 /* --- Public Functions --- */
+    96
+    97 int32_t hsDEBUG_UART_CLI_App_Config(void)
+    98 {
+    99     int32_t dwCheck = 0;
+   100
+   101     // Get driver instance
+   102     p_tDEBUG_UART_PP_DRV = Read_Rework_PP_Drv(RWRK_USART1_PP);
+   103
+   104     // Link our custom callbacks to the porting layer
+   105     port_hsDEBUS_UART_CLI_IRQ_Linker((uint32_t)hsDEBUG_UART_CLI_RX_DMA_CMPLT_Callback,
+   106                                      (uint32_t)hsDEBUG_UART_CLI_TX_DMA_CMPLT_Callback);
+   107
+   108     // Configure the hardware port
+   109     dwCheck = port_hsDEBUG_UART_CLI_Config(p_tDEBUG_UART_PP_DRV->p_PP_Drv, ENABLE);
+   110     if(dwCheck) return dwCheck;
+   111
+   112     // Create OS objects
+   113     g_rx_char_queue = xQueueCreate(128, sizeof(uint8_t));
+   114     g_async_tx_queue = xQueueCreate(128, sizeof(uint8_t));
+   115     g_tx_complete_signal = xSemaphoreCreateBinary();
+   116
+   117     // Create the unified CLI task
+   118     xTaskCreate(CLI_App_Task, "CLI_App", CLI_APP_STACK_SIZE, NULL, 5, &g_cli_task_handle);
+   119
+   120     // Redirect hsDebug_MSG to use our async queue
+   121     hsDebug_MSG_Config((void *)hsDEBUG_UART_TX_String);
+   122
+   123     // Start the first 1-byte DMA reception
+   124     dwCheck = port_hsDEBUG_UART_RX_Run(p_tDEBUG_UART_PP_DRV->p_PP_Drv, &g_uDEBUG_RD_RX_DAT, 1);
+   125     if(dwCheck) return dwCheck;
+   126
+   127     return 0;
+   128 }
+   129
+   130 int32_t hsDEBUG_UART_TX_String(char *p_uStringData)
+   131 {
+   132     while(*p_uStringData)
+   133     {
+   134         xQueueSend(g_async_tx_queue, p_uStringData++, (TickType_t)0);
+   135     }
+   136     return 0;
+   137 }
+   138
+   139
+   140 /* --- Private Functions --- */
+   141
+   142 static void CLI_puts(const char *str)
+   143 {
+   144     int tx_idx = 0;
+   145     const char *ptr = str;
+   146
+   147     while (*ptr != '\0' && tx_idx < (CLI_TX_BUFFER_SIZE - 2))
+   148     {
+   149         if (*ptr == '\n')
+   150         {
+   151             g_cli_tx_buffer[tx_idx++] = '\r';
+   152         }
+   153         g_cli_tx_buffer[tx_idx++] = *ptr++;
+   154     }
+   155     g_cli_tx_buffer[tx_idx] = '\0';
+   156
+   157     if (tx_idx > 0)
+   158     {
+   159         if (uxSemaphoreGetCount(g_tx_complete_signal) > 0) {
+   160             xSemaphoreTake(g_tx_complete_signal, (TickType_t)0);
+   161         }
+   162
+   163         // Use the porting layer function to transmit
+   164         port_hsDEBUS_UART_TX_Run(p_tDEBUG_UART_PP_DRV->p_PP_Drv, (uint8_t*)g_cli_tx_buffer,
+       tx_idx);
+   165
+   166         xSemaphoreTake(g_tx_complete_signal, pdMS_TO_TICKS(CLI_TX_CMPLT_TIMEOUT_MS));
+   167     }
+   168 }
+   169
+   170 static void CLI_App_Task(void *p_vParam)
+   171 {
+   172     uint8_t received_char;
+   173
+   174     vRegisterCLICommands();
+   175
+   176     CLI_puts("\r\n*** CLI Ready ***\r\n");
+   177     CLI_puts(CLI_PROMPT);
+   178
+   179     for(;;)
+   180     {
+   181         // 1. Process user input from keyboard
+   182         while (xQueueReceive(g_rx_char_queue, &received_char, 0) == pdPASS)
+   183         {
+   184             char echo_char[2] = { received_char, '\0' };
+   185             CLI_puts(echo_char);
+   186
+   187             if (received_char == '\r' || received_char == '\n')
+   188             {
+   189                 CLI_puts("\n");
+   190                 BaseType_t xMoreData;
+   191                 do {
+   192                     xMoreData = FreeRTOS_CLIProcessCommand(g_input_buffer, g_output_buffer,
+       configCOMMAND_INT_MAX_OUTPUT_SIZE);
+   193                     CLI_puts(g_output_buffer);
+   194                 } while (xMoreData != pdFALSE);
+   195
+   196                 g_input_buffer_idx = 0;
+   197                 memset(g_input_buffer, 0, MAX_INPUT_LENGTH);
+   198                 CLI_puts(CLI_PROMPT);
+   199             }
+   200             else
+   201             {
+   202                 if (received_char == '\b' || received_char == 0x7F) { // Backspace
+   203                     if (g_input_buffer_idx > 0) {
+   204                         g_input_buffer_idx--;
+   205                         g_input_buffer[g_input_buffer_idx] = '\0';
+   206                         CLI_puts("\b \b");
+   207                     }
+   208                 } else if (g_input_buffer_idx < MAX_INPUT_LENGTH - 1) {
+   209                     g_input_buffer[g_input_buffer_idx++] = received_char;
+   210                 }
+   211             }
+   212         }
+   213
+   214         // 2. Process asynchronous messages from other tasks
+   215         uint8_t async_char;
+   216         char tx_buffer[128 + 1];
+   217         uint16_t tx_idx = 0;
+   218
+   219         while(xQueueReceive(g_async_tx_queue, &async_char, 0) == pdPASS && tx_idx < 128)
+   220         {
+   221             tx_buffer[tx_idx++] = async_char;
+   222         }
+   223
+   224         if (tx_idx > 0)
+   225         {
+   226             tx_buffer[tx_idx] = '\0';
+   227             CLI_puts(tx_buffer);
+   228         }
+   229
+   230         // 3. Yield CPU
+   231         vTaskDelay(pdMS_TO_TICKS(10));
+   232     }
+   233 }

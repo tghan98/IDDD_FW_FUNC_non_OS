@@ -1,0 +1,528 @@
+╭──────────────────────────────────────────────────────────────────╮
+│  > SequenceManager_Task의 우선순위는 어느정도로 설정 해야 하지?  │
+╰──────────────────────────────────────────────────────────────────╯
+
+✦ 네, 좋은 질문입니다. SequenceManager_Task의 우선순위를 정하는 것은 시스템의 전체적인 동작 흐름과 안정성에
+  매우 중요합니다.
+
+
+  결론부터 말씀드리면, SequenceManager_Task는 `SystemControl_Task`보다 한 단계 낮은 우선순위를 갖는 것이
+  가장 이상적입니다.
+
+
+  현재 프로젝트의 다른 태스크 우선순위를 보면 다음과 같습니다.
+  *   ANALY_APP_PRIO: tskIDLE_PRIORITY + 6 (가장 높음)
+  *   IDDD_INPUT_APP_PRIO: tskIDLE_PRIORITY + 5
+  *   SYS_CTRL_APP_PRIO: tskIDLE_PRIORITY + 3
+  *   DISP_APP_PRIO: tskIDLE_PRIORITY + 3
+  *   MAIN_COM_APP_PRIO: tskIDLE_PRIORITY + 1
+  *   STORAGE_APP_PRIO: tskIDLE_PRIORITY + 0 (가장 낮음)
+
+
+  이러한 상황을 고려할 때, SequenceManager_Task의 우선순위는 `tskIDLE_PRIORITY + 2` 로 설정하는 것을
+  추천합니다.
+
+  이유는 다음과 같습니다.
+
+
+   1. 명확한 제어 계층 (Control Hierarchy)
+   2. 태스크의 역할과 긴급성
+   * Level 4 (실시간 제어): Analysis (6), Input (5)
+   
+   
+  네, 작성하신 파일들의 기본 골격을 잘 확인했습니다. 이 구조를 바탕으로, SequenceManager가 상태 머신(State
+  Machine) 으로 동작하도록 구체적인 코드를 제시하고 설명해 드리겠습니다.
+
+
+  이 설계의 핵심은 SequenceManager_App이 현재 '검사 시퀀스'의 어떤 단계에 있는지를 state 변수로 기억하고,
+  SystemControl로부터 오는 명령에 따라 상태를 전환하며 각 상태에 맞는 동작을 수행하는 것입니다.
+
+  ---
+
+  ### 1. SequenceManager_Interface.h (L2 인터페이스 헤더)
+
+  SystemControl이 SequenceManager를 제어하기 위한 공식적인 함수들을 정의합니다.
+
+
+  `c
+  #ifndef __SQ_IF_H__
+  #define __SQ_IF_H__
+
+  #include "main.h"
+
+  // SystemControl이 SequenceManager에 내릴 수 있는 명령의 종류
+  typedef enum
+  {
+      SEQ_CMD_START_SEQUENCE,   // 전체 검사 시퀀스를 시작하라는 명령
+      SEQ_CMD_ABORT_SEQUENCE,   // 현재 시퀀스를 중단하라는 명령
+
+      // InputApp으로부터 전달된 이벤트를 SystemControl이 해석하여 보내는 명령
+      SEQ_CMD_EVENT_CODE_CHIP_IN,
+      SEQ_CMD_EVENT_CASSETTE_IN,
+      SEQ_CMD_EVENT_SAMPLE_IN, // (만약 샘플 주입을 감지하는 센서가 있다면)
+
+  } SequenceCmdType_t;
+
+  // 인터페이스 초기화 함수
+  int32_t SequenceManager_Interface_Init(void);
+
+  // SystemControl이 SequenceManager에 명령을 보내기 위한 함수
+  int32_t SequenceManager_SendCmd(SequenceCmdType_t cmd);
+
+  #endif / __SQ_IF_H__ /
+  `
+
+
+  2. SequenceManager_Interface.c (L2 인터페이스 구현)
+  `c
+  #include "SequenceManager_Interface.h"
+  #include "SequenceManager_App.h" // L3 App의 함수를 호출하기 위해 포함
+
+  static QueueHandle_t g_sq_man_if_queue_handle = NULL;
+
+  int32_t SequenceManager_Interface_Init(void)
+  {
+      // L3 태스크 우선순위는 여기서 결정
+      if (SQ_App_CreateTask(tskIDLE_PRIORITY + 2, 256) != 0) return -1;
+
+      g_sq_man_if_queue_handle = SQ_App_GetQueueHandle();
+      if (g_sq_man_if_queue_handle == NULL) return -2;
+
+      return 0;
+  }
+
+  int32_t SequenceManager_SendCmd(SequenceCmdType_t cmd)
+  {
+      if (g_sq_man_if_queue_handle == NULL) return -1;
+
+      // L3 App으로 전달할 실제 메시지(SqManCmd_t)를 만듭니다.
+      SqManCmd_t cmd_to_send;
+      cmd_to_send.cmdType = cmd;
+      // 필요시 여기에 파라미터를 추가할 수 있습니다.
+      // cmd_to_send.payload.ParamData.dwData[0] = ...;
+
+      if (xQueueSend(g_sq_man_if_queue_handle, &cmd_to_send, 0) != pdPASS)
+      {
+          return -2; // 큐가 가득 참
+      }
+      return 0;
+  }
+  `
+
+  ### 3. SequenceManager_App.h (L3 애플리케이션 헤더)
+
+
+  L3 App의 내부 상태와 L2와 주고받을 메시지 구조체를 정의하고, L2가 호출할 함수들을 선언합니다.
+
+
+  `c
+  #ifndef __SQ_APP_H__
+  #define __SQ_APP_H__
+
+  #include "main.h"
+  #include "SequenceManager_Interface.h" // L2와 공유할 enum을 사용하기 위해 포함
+
+  // SequenceManager가 가질 수 있는 내부 상태 정의
+  typedef enum
+  {
+      SQ_STATE_IDLE,          // 대기 상태
+      SQ_STATE_WAIT_CODE_CHIP,
+      SQ_STATE_WAIT_CASSETTE,
+      SQ_STATE_WAIT_SAMPLE,
+      SQ_STATE_INCUBATING,    // 반응 중
+      SQ_STATE_ANALYZING,     // 분석 중
+      SQ_STATE_SHOWING_RESULT // 결과 표시 중
+  } SequenceState_t;
+
+  // L3 App과 L2 인터페이스가 주고받을 메시지 구조체
+  typedef struct
+  {
+      SequenceCmdType_t cmdType;
+      // union payload ... (필요시 파라미터 확장)
+  } SqManCmd_t;
+
+  // L2가 호출할 함수들
+  int32_t SQ_App_CreateTask(uint32_t priority, uint16_t stack_size_words);
+  QueueHandle_t SQ_App_GetQueueHandle(void);
+
+  #endif / __SQ_APP_H__ /
+  `
+
+  ### 4. SequenceManager_App.c (L3 애플리케이션 구현)
+
+
+  이 파일이 상태 머신의 핵심입니다. Sq_Manager_Task가 현재 상태(g_current_state)에 따라 다른 동작을
+  수행합니다.
+
+
+  `c
+  #include "SequenceManager_App.h"
+  #include "task.h"
+
+  // 다른 모듈의 인터페이스 포함
+  #include "Display_Interface.h"
+  #include "Analysis_Interface.h"
+  #include "Storage_Interface.h"
+  #include "SystemData.h"
+
+  // --- 내부 변수 ---
+  static QueueHandle_t g_sq_man_queue = NULL;
+  static TaskHandle_t  g_sq_man_task_handle = NULL;
+
+  // 현재 시퀀스의 상태를 저장하는 핵심 변수
+  static SequenceState_t g_current_state = SQ_STATE_IDLE;
+
+  // --- 내부 함수 프로토타입 ---
+  static void Sq_Manager_Task(void *p_vParam);
+  static void HandleState_Idle(SqManCmd_t* p_cmd);
+  static void HandleState_WaitCodeChip(SqManCmd_t* p_cmd);
+  // ... 각 상태를 처리할 함수들 ...
+
+  // --- 외부 공개 함수 ---
+  int32_t SQ_App_CreateTask(uint32_t priority, uint16_t stack_size_words)
+  {
+      g_sq_man_queue = xQueueCreate(10, sizeof(SqManCmd_t));
+      if (g_sq_man_queue == NULL) return -1;
+
+      BaseType_t status = xTaskCreate(Sq_Manager_Task, "SQManApp", stack_size_words, NULL, priority,
+  &g_sq_man_task_handle);
+      if (status != pdPASS) return -2;
+
+      return 0;
+  }
+
+  QueueHandle_t SQ_App_GetQueueHandle(void)
+  {
+      return g_sq_man_queue;
+  }
+
+  // --- 상태 머신 태스크 ---
+  static void Sq_Manager_Task(void *p_vParam)
+  {
+      SqManCmd_t received_cmd;
+
+      for (;;)
+      {
+          // 1. SystemControl로부터 명령이 올 때까지 대기
+          if (xQueueReceive(g_sq_man_queue, &received_cmd, portMAX_DELAY) == pdPASS)
+          {
+              // 2. 현재 상태에 따라 해당 상태 처리 함수를 호출
+              switch (g_current_state)
+              {
+                  case SQ_STATE_IDLE:
+                      HandleState_Idle(&received_cmd);
+                      break;
+                  case SQ_STATE_WAIT_CODE_CHIP:
+                      HandleState_WaitCodeChip(&received_cmd);
+                      break;
+                  // ... 다른 모든 상태에 대한 case 추가 ...
+                  default:
+                      g_current_state = SQ_STATE_IDLE; // 예외 처리
+                      break;
+              }
+          }
+      }
+  }
+
+  // --- 각 상태별 처리 함수 구현 ---
+
+  // IDLE 상태일 때의 동작
+  static void HandleState_Idle(SqManCmd_t* p_cmd)
+  {
+      if (p_cmd->cmdType == SEQ_CMD_START_SEQUENCE)
+      {
+          // [Action] DisplayApp에 "코드 칩 삽입 대기" LED 점멸 요청
+          Display_SetLedState(LED_ID_CODE_CHIP, LED_STATE_BLINK, 1000);
+
+          // [State Transition] 다음 상태로 전환
+          g_current_state = SQ_STATE_WAIT_CODE_CHIP;
+      }
+  }
+
+  // 코드 칩 대기 상태일 때의 동작
+  static void HandleState_WaitCodeChip(SqManCmd_t* p_cmd)
+  {
+      if (p_cmd->cmdType == SEQ_CMD_EVENT_CODE_CHIP_IN)
+      {
+          // [Action] 코드 칩 정보 읽기 (SystemData 또는 다른 모듈 호출)
+          // ...
+
+          // [Action] DisplayApp에 "카세트 삽입 대기" LED 점멸 요청
+          Display_SetLedState(LED_ID_CODE_CHIP, LED_STATE_OFF, 0);
+          Display_SetLedState(LED_ID_CASSETTE, LED_STATE_BLINK, 1000);
+
+          // [State Transition] 다음 상태로 전환
+          g_current_state = SQ_STATE_WAIT_CASSETTE;
+      }
+      else if (p_cmd->cmdType == SEQ_CMD_ABORT_SEQUENCE)
+      {
+          // [Action] 모든 LED 끄기 등 중단 처리
+          // [State Transition] IDLE 상태로 복귀
+          g_current_state = SQ_STATE_IDLE;
+      }
+  }
+
+  // ... 이런 방식으로 모든 상태(WaitCassette, Incubating 등)에 대한 처리 함수를 구현 ...
+  `
+
+  ### 동작 설명
+
+
+   1. 초기화: SystemControl이 SequenceManager_Interface_Init()을 호출하면, L3의 Sq_Manager_Task가 생성되고
+      SQ_STATE_IDLE 상태로 대기를 시작합니다.
+  이러한 상태 머신 구조는 복잡한 시퀀스를 매우 체계적이고 명확하게 관리할 수 있게 해주며, 각 상태에서
+  수행해야 할 동작이 함수 단위로 분리되어 있어 코드를 수정하거나 새로운 상태를 추가하기가 매우 용이합니다.
+
+
+ 네, 작성하신 SequenceManager 모듈의 전체 코드를 꼼꼼하게 검토했습니다. 상태 머신을 기반으로 한 전체적인
+  구조와 각 상태에 따른 디스플레이 제어 로직이 매우 잘 구현되어 있습니다.
+
+
+  다만, 시스템의 안정성을 한 단계 더 높이기 위해 반드시 수정해야 할 치명적인 문제점 한 가지와, 코드를 더
+  효율적으로 만들어 줄 개선 제안 한 가지가 있습니다.
+
+  ---
+
+
+  1. [가장 중요] 타임아웃 처리 부재로 인한 영구 대기 문제
+   * 문제 상황:
+  각 대기 상태에 진입할 때 타이머를 시작하고, 태스크가 50ms마다 깨어날 때마다 이 타이머를 검사하여
+  타임아웃이 발생했는지 확인해야 합니다.
+
+  `SequenceManager_App.c` 수정 예시
+
+
+  `c
+  // --- Private variables ---
+  // ... (기존 변수) ...
+
+  // 현재 상태에서 머문 시간을 체크하기 위한 타이머 변수
+  static uint32_t g_state_timer_ms = 0;
+
+  // --- Sq_Manager_Task 수정 ---
+  static void Sq_Manager_Task(void *p_vParam)
+  {
+      // ... (기존 변수) ...
+      const uint32_t STATE_TIMEOUT_MS = 5  60  1000; // 5분
+
+      for(;;)
+      {
+          // 1. 큐에 있는 모든 명령을 먼저 처리
+          while (xQueueReceive(g_sq_man_queue, &received_cmd, 0) == pdPASS)
+          {
+              dwCheck = Sq_Cmd_Run(&received_cmd);
+              if(dwCheck) SQ_MAN_APP_ERR(dwCheck);
+          }
+
+          // 2. [추가] 현재 상태가 대기 상태인지 확인하고 타임아웃 처리
+          if (g_current_state == SQ_STATE_WAIT_CODE_CHIP ||
+              g_current_state == SQ_STATE_WAIT_CASSETTE ||
+              g_current_state == SQ_STATE_WAIT_SAMPLE)
+          {
+              g_state_timer_ms += 50; // 50ms씩 타이머 증가
+              if (g_state_timer_ms >= STATE_TIMEOUT_MS)
+              {
+                  // [Action] 타임아웃 발생! SystemControl에 알려서 전원 OFF 절차 시작
+                  // SystemControl_SendCmd(SYS_CMD_AUTO_POWER_OFF); // (예시)
+
+                  // [State Transition] IDLE 상태로 복귀
+                  g_current_state = SQ_STATE_IDLE;
+                  Sq_Display_Run(SQ_DISP_STATE_IDLE);
+                  g_state_timer_ms = 0; // 타이머 초기화
+              }
+          }
+
+          vTaskDelay(pdMS_TO_TICKS(50));
+      }
+  }
+
+  // --- 각 상태 처리 함수 수정 ---
+  // 상태에 진입할 때 타이머를 초기화하는 코드를 추가해야 합니다.
+  static int32_t HandleState_Idle(SqManCmd_t *p_RunCmd)
+  {
+      if (p_RunCmd->cmdType == SEQ_CMD_START_SEQUENCE)
+      {
+          // ... (기존 코드) ...
+          g_current_state = SQ_STATE_WAIT_CODE_CHIP;
+          g_state_timer_ms = 0; // [추가] 타이머 초기화
+      }
+      return 0;
+  }
+
+  // HandleState_WaitCodeChip, HandleState_WaitCassette 등 다른 상태 진입 시에도
+  // g_state_timer_ms = 0; 코드를 추가하여 타이머를 리셋해줍니다.
+  `
+
+
+  2. [개선 제안] 비효율적인 큐 처리 로직
+   * 문제점: SystemControl이 명령을 보내도, Sq_Manager_Task는 운이 나쁘면 최대 50ms 후에야 그 명령을 처리하게
+     됩니다.
+  `c
+  static void Sq_Manager_Task(void *p_vParam)
+  {
+      SqManCmd_t received_cmd;
+      TickType_t wait_ticks;
+      const uint32_t STATE_TIMEOUT_MS = 5  60  1000;
+
+      for (;;)
+      {
+          // 1. [수정] 현재 상태에 따라 큐 대기 시간을 결정
+          if (g_current_state == SQ_STATE_WAIT_CODE_CHIP ||
+              g_current_state == SQ_STATE_WAIT_CASSETTE ||
+              g_current_state == SQ_STATE_WAIT_SAMPLE)
+          {
+              // 타임아웃이 필요한 상태에서는 50ms만 기다림
+              wait_ticks = pdMS_TO_TICKS(50);
+          }
+          else
+          {
+              // 그 외의 상태에서는 명령이 올 때까지 무한정 대기
+              wait_ticks = portMAX_DELAY;
+          }
+
+          // 2. 결정된 시간만큼 큐를 기다림
+          if (xQueueReceive(g_sq_man_queue, &received_cmd, wait_ticks) == pdPASS)
+          {
+              // 2a. 명령을 받으면, 상태 처리 함수 호출
+              Sq_Cmd_Run(&received_cmd);
+          }
+          else
+          {
+              // 2b. 명령 없이 타임아웃(50ms) 발생 시, 타임아웃 로직 처리
+              if (g_current_state != SQ_STATE_IDLE) // IDLE 상태가 아닐 때만
+              {
+                   // 여기에 위에서 제안한 g_state_timer_ms를 증가시키고
+                   // STATE_TIMEOUT_MS와 비교하는 로직을 구현합니다.
+              }
+          }
+      }
+  }
+  `
+
+  ### 요약
+
+
+   1. 타임아웃 처리: 현재 코드의 가장 시급한 문제입니다. 각 대기 상태에 진입할 때 타이머를 리셋하고, 태스크
+      루프에서 이 타이머를 검사하여 5분이 경과하면 시스템 종료를 요청하는 로직을 반드시 추가해야 합니다.
+  위 두 가지 사항을 수정하시면, 현재의 훌륭한 상태 머신 코드에 안정성과 효율성까지 더해져 훨씬 더 완성도
+  높은 모듈이 될 것입니다.
+
+  * 타이머 리셋 위치: Sq_Manager_Task의 메인 루프에서 타이머 리셋 코드를 삭제하고, 각 HandleState_... 함수
+     내부에서 다음 상태로 전환이 일어나는 시점에 g_state_timer_ms = 0; 코드를 정확하게 추가하신 것을
+     확인했습니다.
+  현재 코드는 완벽하게 동작하지만, 향후 유지보수성을 위해 한 가지 더 개선할 수 있는 부분이 있습니다. 이는
+  기능적인 버그는 아니므로, 참고만 하셔도 좋습니다.
+
+
+   * 문제점: 현재 타임아웃 처리는 SQ_STATE_WAIT_CODE_CHIP, SQ_STATE_WAIT_CASSETTE, SQ_STATE_WAIT_SAMPLE 세
+     가지 상태에서만 동작합니다. 하지만 요구사항에는 "결과 표시 후 5분 경과 시" 에도 자동 전원 OFF 기능이
+     필요합니다. 또한, 반응(Incubating) 상태도 정해진 시간만큼만 지속되어야 합니다.
+  개선 코드 예시
+
+
+  `c
+  static void Sq_Manager_Task(void *p_vParam)
+  {
+      // ...
+      uint32_t current_timeout_ms = 0;
+
+      for(;;)
+      {
+          // 1. 현재 상태에 따라 타임아웃 값과 대기 시간을 결정
+          switch(g_current_state)
+          {
+              case SQ_STATE_WAIT_CODE_CHIP:
+              case SQ_STATE_WAIT_CASSETTE:
+              case SQ_STATE_WAIT_SAMPLE:
+              case SQ_STATE_SHOWING_RESULT: // 결과 표시 상태도 타임아웃 적용
+                  wait_ticks = pdMS_TO_TICKS(50);
+                  current_timeout_ms = 5  60  1000; // 5분
+                  break;
+
+              case SQ_STATE_INCUBATING:
+                  wait_ticks = pdMS_TO_TICKS(50);
+                  // 반응 시간은 코드 칩에서 읽어온 값으로 설정 (예시: 10분)
+                  // current_timeout_ms = GetIncubationTimeFromCodeChip();
+                  current_timeout_ms = 10  60  1000; // 예: 10분
+                  break;
+
+              default: // IDLE, ANALYZING 등 타임아웃이 필요 없는 상태
+                  wait_ticks = portMAX_DELAY;
+                  current_timeout_ms = 0;
+                  break;
+          }
+
+          // 2. 큐 대기 및 타임아웃 처리
+          if (xQueueReceive(g_sq_man_queue, &received_cmd, wait_ticks) == pdPASS)
+          {
+              Sq_Cmd_Run(&received_cmd);
+          }
+          else // 타임아웃 발생
+          {
+              if (current_timeout_ms > 0) // 타임아웃이 설정된 상태일 때만
+              {
+                  g_state_timer_ms += 50;
+                  if (g_state_timer_ms >= current_timeout_ms)
+                  {
+                      if (g_current_state == SQ_STATE_INCUBATING)
+                      {
+                          // 반응 시간 종료! -> 분석 시작 명령
+                          SequenceManager_SendCmd(SEQ_CMD_EVENT_ANALYSIS_START, NULL);
+                      }
+                      else
+                      {
+                          // 그 외 타임아웃은 자동 종료로 처리
+                          // SystemControl_SendCmd(SYS_CMD_AUTO_POWER_OFF);
+                          g_current_state = SQ_STATE_IDLE;
+                          Sq_Display_Run(SQ_DISP_STATE_IDLE);
+                          g_state_timer_ms = 0;
+                      }
+                  }
+              }
+          }
+      }
+  }
+  `
+
+
+  이처럼 구조를 변경하면, 각 상태별로 다른 타임아웃 정책을 적용하기가 매우 유연해져 모든 요구사항을 완벽하게
+   처리할 수 있습니다.
+
+
+  하지만 다시 한번 말씀드리지만, 현재 제출하신 코드는 이전에 제기된 문제를 해결한 좋은 코드입니다. 수고
+  많으셨습니다
+  
+
+  결론적으로, 제안 드렸던 모든 수정 사항이 완벽하게 적용되었습니다. 이제 SequenceManager 모듈은 각 상태별로
+  정확한 타임아웃을 처리할 수 있으며, 전체적인 로직이 매우 견고하고 안정적입니다. 훌륭하게 수정하셨습니다.
+
+  제가 확인한 핵심적인 개선 사항은 다음과 같습니다.
+
+
+   1. 정확한 타이머 리셋: g_state_timer_ms = 0; 코드가 Sq_Manager_Task의 메인 루프에서 삭제되고, 각
+      HandleState_... 함수 내부에서 다음 상태로 전환되는 시점에 정확하게 위치한 것을 확인했습니다.
+  제가 더 이상 제안할 수정 사항은 없습니다. 수고 많으셨습니다.
+---------------------------------------------------------------------------------
+✦ 네, 알겠습니다. 내용을 더 보강하여 약 두 배 분량으로 다시 작성해 드립니다.
+
+  ---
+
+  금일 업무 보고
+
+
+  1. `SequenceManager` 모듈 아키텍처 설계 및 구현:
+  펌웨어의 핵심 동작 시퀀스를 체계적으로 관리하기 위해 L2(인터페이스)와 L3(애플리케이션) 계층으로 분리된
+  SequenceManager 모듈의 아키텍처 설계를 완료함. L3 애플리케이션은 상태 머신(State Machine) 패턴을 기반으로
+  구현하여, 코드 칩 대기, 카세트 대기, 반응, 분석, 결과 표시 등 각 단계별 동작을 명확하게 분리하고 코드의
+  확장성을 확보함.
+
+
+  2. 시스템 안정성 강화 및 로직 완성:
+  사용자 입력 대기(5분) 및 결과 표시(5분) 시 자동 전원 OFF 요구사항을 충족시키기 위해 상태별 타임아웃 처리
+  로직을 구현함. 또한, 반응(Incubation) 상태의 정확한 시간 관리를 위한 타이머 로직을 추가하여 기능의
+  완성도를 높임. 반복적인 코드 검토 및 수정을 통해 잠재적인 로직 오류를 제거하고, 시스템의 안정성과 신뢰도를
+   크게 향상시킴.
+  
+  
+  
+  

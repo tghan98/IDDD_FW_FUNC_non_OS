@@ -1,0 +1,1109 @@
+
+Code Chip : Pin 14(CC ONOFF) < --> Pin 15(CC Input Check) 교체, CubeMX 설정에서 바꿔 설정 
+
+Cassette Insert SW : 실측 3.3V - 100K --(1.47V)---500K ---GND : 계산 2.75V .. 주변에 CAP, TVS로 인해 전압 강하 발생 , Pulldown의 100k로 계산 됨 
+                     Pin을 PullUp설정 100K 47K 병렬 저항 = 32k
+					 32K ---(2.5V)---100K --> 실측 1.76V
+					 
+					 R86을 4.7K 수정 필요, Pullup-->NoPull 수정
+					 
+----------------------------------------------------------------------------------------------------
+Main Communication Code
+
+
+✦ 아, 죄송합니다. 제가 '링크'를 '링커(Linker)'로 잘못 이해했습니다. 처음에 질문 주셨던 아래 두 파일에 대한
+  코드 분석을 원하시는군요.
+
+
+   * D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\Drive\BoTnLE525\BoTnLE525BLE_nonOS.h
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ✓  ReadManyFiles Will attempt to read and concatenate files using patterns:…                      │
+ │                                                                                                   │
+ │                                                                                                   │
+ │    ### ReadManyFiles Result (Target Dir:                                                          │
+ │    `D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick`)                              │
+ │                                                                                                   │
+ │    Successfully read and concatenated content from **2 file(s)**.                                 │
+ │                                                                                                   │
+ │    **Processed Files:**                                                                           │
+ │    - `USER/Drive/BoTnLE525/BoTnLE525BLE_nonOS.c`                                                  │
+ │    - `USER/Drive/BoTnLE525/BoTnLE525BLE_nonOS.h`                                                  │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────╯
+✦
+  네, 두 파일의 코드를 모두 읽고 검토했습니다. 분석 결과를 알려드리겠습니다.
+
+  ### 전체적인 구조 분석
+
+
+   * 좋은 구조: non-OS 환경에서 UART 통신을 처리하기 위한 좋은 구조를 가지고 있습니다.
+  현재 작성된 BoTnLE_Power_On 함수는 기능 구현이 완료되지 않은 상태입니다.
+
+
+  `c
+  int32_t BoTnLE_Power_On(BoTnLE523_Drv_t *p_tDrv)
+  {
+    // ... (초기화 코드) ...
+
+    HW_BLE_Power_ONnOFF(ON); // 1. 전원 켬
+
+    HAL_Delay(BOTNLE_BLE_RECEIVE_TIME_OUT); // 2. 고정된 시간(100ms)만큼 대기
+
+    // 3. 수신된 데이터의 '개수'만 확인
+    dwGetMsgCnt = BoTnLE_RxQueue_IsDataCnt(p_tDrv);
+    if(dwGetMsgCnt < BOTNLE_BLE_PW_ON_MSG_CNT_MIN) return BOTNLE_RECEIVE_TIME_OUT;
+
+    memset(p_tDrv->uRx_Buff, 0, BOTNLE523_RX_BUFF_SZ);
+
+    // 4. 실제 데이터 내용을 확인하는 로직이 비어있음
+    for(dwCnt = 0; dwCnt < BOTNLE523_RX_BUFF_SZ; dwCnt++)
+    {
+
+    }
+
+    return dwCheck;
+  }
+  `
+
+  개선점:
+
+
+   1. 고정 시간 대기 (`HAL_Delay`): BLE 모듈이 응답하는 시간은 항상 일정하지 않을 수 있습니다. HAL_Delay로
+      고정된 시간만 기다리는 방식은 불안정합니다.
+  핵심 아이디어:
+  1.  고정된 HAL_Delay 대신, HAL_GetTick()을 사용한 타임아웃 방식으로 변경합니다.
+  2.  BoTnLE_RxQueue_Get 함수로 순환 큐에서 데이터를 계속 가져와 uRx_Buff에 저장합니다.
+  3.  uRx_Buff에 저장된 문자열 안에 +READY와 +ADVERTISING이 모두 포함되어 있는지 strstr 함수로 반복해서
+  확인합니다.
+
+  수정된 `BoTnLE_Power_On` 함수:
+
+
+  `c
+  #include <string.h> // strstr 함수를 위해 추가
+  #include <stdbool.h> // bool 타입 사용을 위해 추가
+
+  // 함수 상단에 타임아웃 시간 정의
+  #define BLE_POWER_ON_TIMEOUT_MS 5000  // 5초
+
+  int32_t BoTnLE_Power_On(BoTnLE523_Drv_t *p_tDrv)
+  {
+      int32_t dwCheck = BOTNLE_SUCCESS;
+      uint32_t start_tick;
+      uint8_t temp_rx_data;
+      uint32_t rx_idx = 0;
+      bool ready_received = false;
+      bool adv_received = false;
+
+      if(p_tDrv == NULL) return BOTNLE_SYSTEM_ERR;
+
+      // 1. 드라이버 및 큐 초기화
+      gp_tBotLE_Drv = p_tDrv;
+      BoTnLE_RxQueue_Init(p_tDrv);
+      memset(p_tDrv->uRx_Buff, 0, BOTNLE523_RX_BUFF_SZ);
+      p_tDrv->eBoTnLE_State = BOTNLE_STATE_RECEIVE;
+
+      // 2. UART 수신 시작
+      dwCheck = port_hsBoTnL525BLE_UART_RX_Run(p_tDrv->p_HAL_UART_Drv, &(p_tDrv->uRx_Byte),
+  sizeof(uint8_t));
+      if(dwCheck) return dwCheck;
+
+      // 3. BLE 전원 ON
+      HW_BLE_Power_ONnOFF(ON);
+
+      // 4. "+READY"와 "+ADVERTISING" 응답을 타임아웃 방식으로 대기
+      start_tick = HAL_GetTick();
+      while (!(ready_received && adv_received))
+      {
+          // 타임아웃 확인
+          if (HAL_GetTick() - start_tick > BLE_POWER_ON_TIMEOUT_MS)
+          {
+              HW_BLE_Power_ONnOFF(OFF); // 실패 시 전원 OFF
+              return BOTNLE_RECEIVE_TIME_OUT;
+          }
+
+          // 큐에 데이터가 있으면 가져와서 버퍼에 추가
+          if (BoTnLE_RxQueue_Get(p_tDrv, &temp_rx_data) == 0) // 0 is Success
+          {
+              if (rx_idx < (BOTNLE523_RX_BUFF_SZ - 1))
+              {
+                  p_tDrv->uRx_Buff[rx_idx++] = temp_rx_data;
+              }
+          }
+
+          // 버퍼 내용을 확인하여 응답 문자열 검사
+          if (!ready_received)
+          {
+              if (strstr((const char*)p_tDrv->uRx_Buff, "+READY") != NULL)
+              {
+                  ready_received = true;
+              }
+          }
+
+          if (!adv_received)
+          {
+              if (strstr((const char*)p_tDrv->uRx_Buff, "+ADVERTISING") != NULL)
+              {
+                  adv_received = true;
+              }
+          }
+      }
+
+      p_tDrv->eBoTnLE_State = BOTNLE_STATE_IDLE; // 작업 완료 후 상태 변경
+      return BOTNLE_SUCCESS; // 성공
+  }
+  `
+
+  이 코드를 BoTnLE525BLE_nonOS.c 파일의 기존 BoTnLE_Power_On 함수와 교체하여 사용하시면 원하시는 기능이
+  정상적으로 동작할 것입니다.
+
+
+╭───────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > BoTnLE_Power_On()을 제시 하는 대로 수정 했어 검토 해줘, 그런데 BoTLE_UART_RX_IRQ_Handler()는 수정 할   │
+│    코드가 있으면 제시 해줘                                                                                │
+╰───────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 알겠습니다. BoTnLE_Power_On() 함수를 수정하셨군요.
+
+  먼저 해당 파일의 최신 코드를 다시 읽어서 수정한 내용을 검토하고, 이어서 BoTLE_UART_RX_IRQ_Handler() 함수에
+  대한 수정 제안을 드리겠습니다.
+
+
+ ╭──────────────────────────────────────────────────╮
+ │ ✓  ReadFile USER\BoTnLE525\BoTnLE525BLE_nonOS.c  │
+ ╰──────────────────────────────────────────────────╯
+✦ 파일을 읽고 검토했습니다. 두 가지 사항에 대해 말씀드리겠습니다.
+
+
+  1. BoTnLE_Power_On() 함수 검토
+  제안해 드린 코드로 잘 수정하셨습니다. 전체적인 로직은 정확하며, 아래와 같은 사소한 개선점을 추가하면 더
+  안정적인 코드가 될 것입니다.
+
+  현재 코드:
+
+  `c
+  // ...
+  uint32_t ready_received = 0;
+  uint32_t adv_received = 0;
+  // ...
+  while(!(ready_received && adv_received))
+  {
+      // ...
+      if (HAL_GetTick() - start_tick > BLE_POWER_ON_TIMEOUT_MS)
+      {
+        HW_BLE_Power_ONnOFF(OFF); // 실패 시 전원 OFF
+        p_tDrv->eBoTnLE_State = BOTNLE_STATE_ERROR; // 상태 변경
+        return BOTNLE_RECEIVE_TIME_OUT;
+      }
+      // ...
+  }
+  p_tDrv->eBoTnLE_State = BOTNLE_STATE_IDLE; // 작업 완료 후 상태 변경
+  return BOTNLE_SUCCESS;
+  `
+
+
+  개선 제안:
+  *   ready_received와 adv_received 변수는 0과 1로만 사용되므로 C 표준에 맞는 bool 타입을 사용하는 것이 코드
+   가독성에 더 좋습니다. 헤더에 <stdbool.h>를 포함하고 bool ready_received = false; 와 같이 선언하는 것을
+  권장합니다. (지난번 제안에 포함되어 있었습니다.)
+  *   while 루프 안에 HAL_Delay()를 아주 짧게(예: HAL_Delay(1)) 추가하면, while문이 너무 빠르게 반복
+  실행되어 CPU 점유율이 100%가 되는 것을 방지할 수 있습니다. 이는 다른 인터럽트나 시스템 동작에 영향을 줄 수
+   있는 가능성을 낮춥니다.
+
+
+  2. BoTLE_UART_RX_IRQ_Handler() 함수 수정 제안
+  `c
+  void BoTLE_UART_RX_IRQ_Handler(void)
+  {
+    int32_t dwCheck = 0;
+
+    if(gp_tBotLE_Drv == NULL) return;
+
+    // 문제점: 상태가 'RECEIVE'일 때만 큐에 데이터를 저장함
+    if(gp_tBotLE_Drv->eBoTnLE_State == BOTNLE_STATE_RECEIVE)
+    {
+      dwCheck= BoTnLE_RxQueue_Put(gp_tBotLE_Drv, gp_tBotLE_Drv->uRx_Byte);
+      if(dwCheck) BOTNLE_LOW_LV_ERR_HANDLE(dwCheck);
+    }
+
+    // 항상 다음 1바이트 수신을 준비함
+    dwCheck = port_hsBoTnL525BLE_UART_RX_Run(...);
+    if(dwCheck) BOTNLE_LOW_LV_ERR_HANDLE(dwCheck);
+  }
+  `
+
+
+  문제 시나리오:
+  만약 BoTnLE_Power_On() 함수가 실행 중이 아닐 때 (즉, eBoTnLE_State가 BOTNLE_STATE_IDLE일 때) BLE 모듈이
+  갑자기 메시지(예: 연결 끊김 알림)를 보내면, if 조건문이 거짓이 되어 BoTnLE_RxQueue_Put()이 실행되지
+  않습니다. 결국 수신된 데이터는 버려지게 됩니다.
+
+
+  수정 제안:
+  인터럽트 핸들러(ISR)는 가능한 한 단순하고 빠르게 동작해야 합니다. 상태와 관계없이 수신된 모든 데이터를
+  큐에 넣고, 그 데이터를 어떻게 처리할지는 BoTnLE_Power_On()과 같은 상위 레벨의 함수가 결정하도록 역할을
+  분리하는 것이 훨씬 안정적입니다.
+
+  아래와 같이 수정하는 것을 강력히 권장합니다.
+
+
+  `c
+  /**
+    * @brief  UART RX 인터럽트 핸들러
+    * @note   상태와 관계없이 수신된 모든 데이터를 큐에 저장하도록 수정되었습니다.
+    *         이를 통해 예기치 않은 메시지 손실을 방지합니다.
+    */
+  void BoTLE_UART_RX_IRQ_Handler(void)
+  {
+    int32_t dwCheck = 0;
+
+    if(gp_tBotLE_Drv == NULL) return;
+
+    // 1. 상태 확인을 제거하고, 항상 큐에 데이터를 저장합니다.
+    dwCheck = BoTnLE_RxQueue_Put(gp_tBotLE_Drv, gp_tBotLE_Drv->uRx_Byte);
+    if(dwCheck) // 큐가 꽉 찼을 경우(BOTNLE_RX_QUE_FULL) 에러 처리
+    {
+      BOTNLE_LOW_LV_ERR_HANDLE(dwCheck);
+    }
+
+    // 2. 다음 1바이트 수신을 위해 UART 수신을 다시 활성화합니다.
+    dwCheck = port_hsBoTnL525BLE_UART_RX_Run(gp_tBotLE_Drv->p_HAL_UART_Drv,
+                                             &(gp_tBotLE_Drv->uRx_Byte), sizeof(uint8_t));
+    if(dwCheck) BOTNLE_LOW_LV_ERR_HANDLE(dwCheck);
+  }
+  `
+
+
+  이와 같이 수정하면 BLE 드라이버의 전반적인 안정성이 크게 향상될 것입니다.
+  
+  
+
+╭───────────────────────────────────────────────────────────────────────────╮
+│  > BoTLE_UART_RX_IRQ_Handler()와 BoTnLE_Power_On() 코드를 다시 검토 해줘  │
+╰───────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. BoTLE_UART_RX_IRQ_Handler()와 BoTnLE_Power_On() 함수에 대한 최종 검토를 진행하겠습니다.
+
+
+  먼저 파일의 최신 코드를 다시 읽어 확인한 후, 지금까지 논의된 모든 개선 사항(쓰레기 값 처리, 중복 호출의
+  역할, CPU 부하 감소 등)을 종합하여 최종적으로 추천하는 코드 형태를 제시해 드리겠습니다.
+
+
+ ╭──────────────────────────────────────────────────╮
+ │ ✓  ReadFile USER\BoTnLE525\BoTnLE525BLE_nonOS.c  │
+ ╰──────────────────────────────────────────────────╯
+✦ 네, 최신 코드를 기반으로 최종 검토를 마쳤습니다. 아주 잘 수정하셨습니다.
+
+
+  논의했던 내용들이 대부분 잘 반영되었고, 특히 BoTLE_UART_RX_IRQ_Handler에서 상태 체크를 제거하신 것이
+  인상적입니다. 안정성 높은 코드로 개선되었습니다.
+
+
+  아래에 최종적으로 다듬은 코드를 제시해 드립니다. 기존 코드에서 가독성과 안정성을 미세하게 조정한
+  버전입니다. 이대로 사용하시거나 참고하여 최종 마무리하시면 좋겠습니다.
+
+  ---
+
+  ### 최종 검토 및 제안 코드
+
+  #### 1. BoTLE_UART_RX_IRQ_Handler() - 최종본
+
+
+  검토 의견: 상태 체크를 제거하여 모든 데이터를 큐에 담도록 수정한 것은 아주 좋은 결정입니다. 큐가 꽉 찼을
+  때(BOTNLE_RX_QUE_FULL) 에러 핸들링을 제외하는 주석도 명확해서 좋습니다. 이대로 사용하셔도 완벽합니다.
+
+
+  `c
+  /**
+    * @brief  UART RX 인터럽트 핸들러
+    * @note   모든 수신 데이터를 상태와 관계없이 큐에 저장하여 데이터 손실을 방지합니다.
+    */
+  void BoTLE_UART_RX_IRQ_Handler(void)
+  {
+    int32_t dwCheck = 0;
+
+    if(gp_tBotLE_Drv == NULL) return;
+
+    // 1. 수신된 데이터를 큐에 저장합니다.
+    dwCheck = BoTnLE_RxQueue_Put(gp_tBotLE_Drv, gp_tBotLE_Drv->uRx_Byte);
+    if(dwCheck)
+    {
+      // 큐가 꽉 차는 것은 정상적인 상황에서도 발생할 수 있으므로,
+      // 치명적 오류가 아니라면 별도 로그나 처리를 하지 않을 수 있습니다.
+      // 현재 코드는 이 부분을 잘 처리하고 있습니다.
+      if(dwCheck != BOTNLE_RX_QUE_FULL)
+      {
+        BOTNLE_LOW_LV_ERR_HANDLE(dwCheck);
+      }
+    }
+
+    // 2. 다음 바이트 수신을 위해 UART 인터럽트를 다시 활성화(re-arm)합니다.
+    dwCheck = port_hsBoTnL525BLE_UART_RX_Run(gp_tBotLE_Drv->p_HAL_UART_Drv,
+                                             &(gp_tBotLE_Drv->uRx_Byte), sizeof(uint8_t));
+    if(dwCheck)
+    {
+      BOTNLE_LOW_LV_ERR_HANDLE(dwCheck);
+    }
+  }
+  `
+
+  ---
+
+  #### 2. BoTnLE_Power_On() - 최종본
+
+
+  검토 의견: 제안 드린 내용(타임아웃, 큐 초기화, bool 타입, HAL_Delay(1))이 모두 잘 적용되었습니다. 코드의
+  흐름이 명확하고 안정적입니다. 주석을 조금 더 명확하게 다듬은 최종 버전을 아래에 제안합니다.
+
+
+  `c
+  /**
+    * @brief  BLE 모듈의 전원을 켜고, "+READY"와 "+ADVERTISING" 응답을 기다립니다.
+    * @param  p_tDrv: BoTnLE 드라이버 핸들
+    * @retval BOTNLE_SUCCESS: 성공
+    * @retval BOTNLE_SYSTEM_ERR: 드라이버 핸들 에러
+    * @retval BOTNLE_RECEIVE_TIME_OUT: 타임아웃 발생
+    * @note   이 함수는 블로킹 방식으로 동작합니다.
+    */
+  int32_t BoTnLE_Power_On(BoTnLE523_Drv_t *p_tDrv)
+  {
+    int32_t dwCheck = BOTNLE_SUCCESS;
+    uint32_t start_tick;
+    uint8_t temp_rx_data;
+    uint32_t rx_idx = 0;
+    bool ready_received = false;
+    bool adv_received = false;
+
+    if(p_tDrv == NULL) return BOTNLE_SYSTEM_ERR;
+
+    // --- 1. 작업 환경 초기화 ---
+    gp_tBotLE_Drv = p_tDrv;
+    p_tDrv->eBoTnLE_State = BOTNLE_STATE_RECEIVE;
+
+    // 이전에 수신되었을지 모르는 쓰레기 값을 제거하기 위해 큐를 완전히 비웁니다.
+    BoTnLE_RxQueue_Init(p_tDrv);
+    memset(p_tDrv->uRx_Buff, 0, BOTNLE523_RX_BUFF_SZ);
+
+    // --- 2. UART 수신 '최초 실행' ---
+    dwCheck = port_hsBoTnL525BLE_UART_RX_Run(p_tDrv->p_HAL_UART_Drv, &(p_tDrv->uRx_Byte), sizeof(uint8_t));
+    if(dwCheck) return dwCheck;
+
+    // --- 3. BLE 모듈 전원 ON ---
+    HW_BLE_Power_ONnOFF(ON);
+
+    // --- 4. 타임아웃 방식으로 지정된 응답 대기 ---
+    start_tick = HAL_GetTick();
+    while(!(ready_received && adv_received))
+    {
+      // 타임아웃 검사
+      if ((HAL_GetTick() - start_tick) > BLE_POWER_ON_TIMEOUT_MS)
+      {
+        HW_BLE_Power_ONnOFF(OFF); // 실패 시 전원 OFF
+        p_tDrv->eBoTnLE_State = BOTNLE_STATE_ERROR;
+        return BOTNLE_RECEIVE_TIME_OUT;
+      }
+
+      // 큐에서 1바이트를 가져와 로컬 버퍼(uRx_Buff)에 저장
+      if(BoTnLE_RxQueue_Get(p_tDrv, &temp_rx_data) == 0) // 0: Success
+      {
+        if (rx_idx < (BOTNLE523_RX_BUFF_SZ - 1))
+        {
+          p_tDrv->uRx_Buff[rx_idx++] = temp_rx_data;
+        }
+        // 버퍼 오버플로우 방지. rx_idx가 끝에 도달하면 더 이상 추가하지 않음.
+      }
+
+      // 로컬 버퍼에 원하는 문자열이 있는지 확인
+      if(!ready_received && (strstr((const char*)p_tDrv->uRx_Buff, "+READY") != NULL))
+      {
+        ready_received = true;
+      }
+
+      if(!adv_received && (strstr((const char*)p_tDrv->uRx_Buff, "+ADVERTISING") != NULL))
+      {
+        adv_received = true;
+      }
+
+      // 다른 작업에 영향을 주지 않도록 CPU 점유율을 낮춤
+      HAL_Delay(1);
+    }
+
+    // --- 5. 성공 처리 ---
+    p_tDrv->eBoTnLE_State = BOTNLE_STATE_IDLE;
+    return BOTNLE_SUCCESS;
+  }
+  `
+
+  총평: 훌륭합니다. 현재 코드는 안정성과 가독성 면에서 모두 우수하며, 실제 하드웨어에서 안정적으로 동작할
+  것으로 기대됩니다.
+
+
+
+╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > BoTnLE_AT_Command_Send() 함수 코드를 검토 해줘, AT 명령을 생성해서 전송하는 printf 문을 구현 할려고 했어 개선   │
+│    코드를 제시 해줘                                                                                                │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. BoTnLE_AT_Command_Send() 함수의 현재 코드를 검토하고 개선된 코드를 제안해 드리겠습니다.
+
+  ### 현재 코드 검토
+
+
+  `c
+  int32_t BoTnLE_AT_Command_Send(BoTnLE523_Drv_t *p_tDrv, char *fmt, ...)
+  {
+    int32_t dwCheck = 0;
+
+  #if 0 // 1. 전체 코드가 비활성화 되어 있음
+
+    uint32_t dwCnt;
+    va_list ap;
+
+    // 2. memset에 비해 비효율적인 버퍼 초기화
+    for(dwCnt = 0; dwCnt < BOTNLE523_TX_BUFF_SZ; dwCnt++) p_tDrv->uTx_Buff[dwCnt] = 0;
+
+    va_start(ap, fmt);
+    vsnprintf((char *)p_tDrv->uTx_Buff, BOTNLE523_TX_BUFF_SZ, fmt, ap);
+    va_end(ap);
+
+    p_tDrv->dwTx_Sz = strlen((char *)p_tDrv->uTx_Buff);
+
+    // 3. 잘못된 포인터 사용 (p_tReWork_HAL_Drv)
+    dwCheck = port_hsBoTnL525BLE_UART_TX_Run(p_tDrv->p_tReWork_HAL_Drv->p_PP_Drv, p_tDrv->uTx_Buff, p_tDrv->dwTx_Sz
+  );
+    if(dwCheck) return dwCheck;
+
+  #endif
+
+    return dwCheck;
+  }
+  `
+
+
+   1. 비활성화: #if 0으로 묶여있어 함수가 아무 동작도 하지 않습니다.
+  주요 개선점:
+  *   이전 전송이 완료될 때까지 타임아웃을 가지고 기다리는 로직을 추가 (dwTx_Run_Flag 활용)
+  *   vsnprintf의 반환 값을 사용하여 문자열 길이를 설정
+  *   올바른 UART 핸들 포인터(p_HAL_UART_Drv)를 사용
+  *   memset을 사용한 효율적인 버퍼 초기화
+
+  먼저, 헤더 파일(BoTnLE525BLE_nonOS.h)에 타임아웃 에러 코드를 추가하는 것을 권장합니다.
+
+
+  `c
+  // BoTnLE525BLE_nonOS.h
+  // ...
+  #define BOTNLE_SYSTEM_ERR              (-1)
+  #define BOTNLE_TX_BUSY_ERR             (-2) // 이전 전송이 끝나지 않았을 때 발생하는 에러
+  // ...
+  `
+
+
+  이제 소스 파일(BoTnLE525BLE_nonOS.c)의 함수를 아래와 같이 수정합니다.
+
+
+  `c
+  // BoTnLE525BLE_nonOS.c
+
+  // 함수 상단에 타임아웃 시간 정의
+  #define BOTNLE_WAIT_TX_COMPLETE_TIMEOUT_MS 500
+
+  /**
+    * @brief  AT 명령을 생성하여 BLE 모듈로 전송합니다.
+    * @param  p_tDrv: BoTnLE 드라이버 핸들
+    * @param  fmt: printf와 동일한 형식의 문자열
+    * @param  ...: 가변 인자
+    * @retval BOTNLE_SUCCESS 또는 에러 코드
+    */
+  int32_t BoTnLE_AT_Command_Send(BoTnLE523_Drv_t *p_tDrv, char *fmt, ...)
+  {
+      int32_t dwCheck = 0;
+      va_list args;
+      int32_t len;
+      uint32_t start_tick;
+
+      // 1. 입력 인자 유효성 검사
+      if (p_tDrv == NULL || fmt == NULL)
+      {
+          return BOTNLE_SYSTEM_ERR;
+      }
+
+      // 2. 이전 전송이 완료될 때까지 타임아웃을 걸고 대기
+      //    (dwTx_Run_Flag는 TX 완료 인터럽트에서 0으로 설정됨)
+      start_tick = HAL_GetTick();
+      while (p_tDrv->dwTx_Run_Flag != 0)
+      {
+          if ((HAL_GetTick() - start_tick) > BOTNLE_WAIT_TX_COMPLETE_TIMEOUT_MS)
+          {
+              return BOTNLE_TX_BUSY_ERR; // 이전 전송이 너무 오래 끝나지 않음
+          }
+      }
+
+      // 3. 가변 인자를 사용하여 AT 명령어 문자열 생성
+      va_start(args, fmt);
+      len = vsnprintf((char*)p_tDrv->uTx_Buff, BOTNLE523_TX_BUFF_SZ, fmt, args);
+      va_end(args);
+
+      // 4. vsnprintf 결과 확인
+      if (len < 0)
+      {
+          // 문자열 생성 중 에러 발생
+          return BOTNLE_SYSTEM_ERR;
+      }
+      if (len >= BOTNLE523_TX_BUFF_SZ)
+      {
+          // 버퍼 크기보다 문자열이 길어서 잘렸음을 의미.
+          // 필요시 에러 처리. 여기서는 잘린 채로 전송 시도.
+          p_tDrv->dwTx_Sz = BOTNLE523_TX_BUFF_SZ - 1;
+      }
+      else
+      {
+          p_tDrv->dwTx_Sz = len;
+      }
+
+      // 5. 전송 시작 플래그를 세우고, UART로 데이터 전송
+      p_tDrv->dwTx_Run_Flag = 1;
+
+      // 올바른 UART 핸들 포인터 사용
+      dwCheck = port_hsBoTnL525BLE_UART_TX_Run(p_tDrv->p_HAL_UART_Drv, p_tDrv->uTx_Buff, p_tDrv->dwTx_Sz);
+
+      if (dwCheck != 0)
+      {
+          // 전송 시작에 실패한 경우, 플래그를 다시 원상 복구
+          p_tDrv->dwTx_Run_Flag = 0;
+      }
+
+      return dwCheck;
+  }
+  `
+
+╭─────────────────────────────────────────────────────────────────────╮
+│  > BoTnLE_AT_Command_Send() 코드를 수정 해어 다시 읽어서 검토 해줘  │
+╰─────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. 수정하신 BoTnLE_AT_Command_Send() 함수를 다시 읽고 검토해 드리겠습니다.
+
+
+ ╭──────────────────────────────────────────────────╮
+ │ ✓  ReadFile USER\BoTnLE525\BoTnLE525BLE_nonOS.c  │
+ ╰──────────────────────────────────────────────────╯
+✦ 네, 수정하신 코드를 다시 읽고 검토했습니다.
+
+
+  결론부터 말씀드리면, 아주 잘 수정하셨습니다! 제가 제안했던 내용들이 모두 정확하게 반영되었고, 몇 가지 추가적인
+  개선점까지 포함되어 있어 코드가 더 명확하고 안정적으로 보입니다.
+
+  ### 검토 결과
+
+
+  `c
+  int32_t BoTnLE_AT_Command_Send(BoTnLE523_Drv_t *p_tDrv, char *fmt, ...)
+  {
+    int32_t dwCheck = 0;
+    va_list args;
+    int32_t len;
+    uint32_t start_tick;
+
+    // 1. 입력 인자 유효성 검사 (OK)
+    if (p_tDrv == NULL || fmt == NULL) return BOTNLE_SYSTEM_ERR;
+
+    // 2. 이전 전송 완료 대기 (OK)
+    start_tick = HAL_GetTick();
+    while(p_tDrv->dwTx_Run_Flag != 0)
+    {
+      if ((HAL_GetTick() - start_tick) > BOTNLE_WAIT_TX_COMPLETE_TIMEOUT_MS)
+      {
+        return BOTNLE_TX_BUSY_ERR;
+      }
+    }
+
+    // 3. AT 명령어 생성 (OK)
+    va_start(args, fmt);
+    len = vsnprintf((char*)p_tDrv->uTx_Buff, BOTNLE523_TX_BUFF_SZ, fmt, args);
+    va_end(args);
+
+    // 4. vsnprintf 결과 확인 (개선됨)
+    if (len < 0) return BOTNLE_SYSTEM_ERR;
+
+    // 버퍼가 꽉 찼을 경우, 에러를 반환하도록 처리하신 것이 더 안전하고 좋은 코드입니다.
+    if(len >= BOTNLE523_TX_BUFF_SZ) return BOTNLE_TX_GEN_FAIL;
+    else p_tDrv->dwTx_Sz = len;
+
+    // 5. 전송 시작 및 상태 관리 (개선됨)
+    p_tDrv->dwTx_Run_Flag = 1;
+
+    dwCheck = port_hsBoTnL525BLE_UART_TX_Run(p_tDrv->p_HAL_UART_Drv, p_tDrv->uTx_Buff, p_tDrv->dwTx_Sz);
+
+    if(dwCheck)
+    {
+        p_tDrv->dwTx_Run_Flag = 0; // 전송 실패 시 플래그 복구 (OK)
+    }
+    else
+    {
+        p_tDrv->eBoTnLE_State = BOTNLE_STATE_SEND; // 전송 성공 시 상태 변경 (Good)
+    }
+
+    return dwCheck;
+  }
+  `
+
+  ### 특히 잘된 점
+
+   * 버퍼 초과 시 에러 처리: vsnprintf로 생성된 문자열이 버퍼 크기보다 클 경우, 제안했던 것처럼 그냥 보내는 대신
+     BOTNLE_TX_GEN_FAIL 에러를 반환하도록 수정하셨습니다. 이렇게 하면 의도치 않은, 잘린 명령어가 전송되는 것을
+     원천적으로 막을 수 있어 훨씬 안전합니다.
+  최종 의견
+  완벽합니다. 현재 코드는 논리적으로 명확하고, 예외 상황에 대한 처리가 잘 되어 있으며, 안정적으로 동작할 모든
+  요소를 갖추고 있습니다. 이대로 사용하셔도 전혀 문제가 없습니다.
+
+
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\Drive\BoTnLE525\BoTnLE525BLE_nonOS.c"의 │
+│     BoTnLE_Receive_AT_Command_String() 코드를 읽어서 검토 해줘                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 알겠습니다. 제가 이전에 확인했을 때는 해당 함수가 없었지만, 새로 추가하셨거나 제가 놓쳤을 수 있으니 파일을 다시
+  읽어서 BoTnLE_Receive_AT_Command_String() 함수를 찾아 검토하겠습니다.
+
+
+ ╭──────────────────────────────────────────────────╮
+ │ ✓  ReadFile USER\BoTnLE525\BoTnLE525BLE_nonOS.c  │
+ ╰──────────────────────────────────────────────────╯
+✦ 네, 파일을 다시 읽어보니 BoTnLE_Receive_AT_Command_String 함수가 추가된 것을 확인했습니다. 죄송합니다. 해당
+  함수에 대한 코드 검토와 개선 제안을 드리겠습니다.
+
+  ### 현재 코드 검토
+
+
+  `c
+  int32_t BoTnLE_Receive_AT_Command_String(BoTnLE523_Drv_t *p_tDrv, uint32_t dwWaitTime_msec)
+  {
+    int32_t dwCheck = BOTNLE_SUCCESS;
+    uint32_t start_tick;
+    uint8_t temp_rx_data;
+    uint32_t rx_idx = 0;
+
+    if(p_tDrv == NULL) return BOTNLE_SYSTEM_ERR;
+
+    // 1. 드라이버 및 큐 초기화
+    gp_tBotLE_Drv = p_tDrv;
+    BoTnLE_RxQueue_Init(p_tDrv);
+    memset(p_tDrv->uRx_Buff, 0, BOTNLE523_RX_BUFF_SZ);
+    p_tDrv->eBoTnLE_State = BOTNLE_STATE_RECEIVE;
+
+    start_tick = HAL_GetTick();
+
+    while( !(rx_idx >= (BOTNLE523_RX_BUFF_SZ-1) ) )
+    {
+      // 2. 전체 타임아웃
+      if (HAL_GetTick() - start_tick > dwWaitTime_msec) break;
+
+      if(BoTnLE_RxQueue_Get(p_tDrv, &temp_rx_data) == 0) // 0 is Success
+      {
+        p_tDrv->uRx_Buff[rx_idx++] = temp_rx_data;
+        // 3. 데이터 수신 시 타임아웃 초기화
+        start_tick = HAL_GetTick();
+      }
+
+      HAL_Delay(1);
+    }
+
+    // 4. 수신된 데이터가 없을 때의 처리
+    if(rx_idx == 0) return / (미완성) /
+
+    p_tDrv->eBoTnLE_State = BOTNLE_STATE_IDLE;
+
+    return dwCheck;
+  }
+  `
+
+
+  잘된 점:
+  *   BoTnLE_RxQueue_Init(p_tDrv)를 호출하여 이전에 쌓인 데이터를 지우고 시작하는 점은 매우 좋습니다.
+  *   while 루프의 조건으로 버퍼 오버플로우를 방지하고 있습니다.
+
+
+  개선점:
+  1.  미완성된 코드: if(rx_idx == 0) return 부분이 미완성 상태입니다. 타임아웃으로 인해 수신된 데이터가 없을 경우,
+   에러 코드를 반환해야 합니다.
+  2.  불분명한 종료 조건: 현재 코드는 "버퍼가 가득 차거나" 또는 "전체 타임아웃이 발생할 때까지" 데이터를
+  수신합니다. 하지만 일반적인 AT 명령어 응답은 \r\n 같은 특정 종료 문자(Terminator)로 끝납니다. 종료 문자를
+  검사하지 않으면, 불필요하게 타임아웃 시간까지 계속 기다리게 되어 응답성이 떨어집니다.
+  3.  Inter-character 타임아웃: start_tick = HAL_GetTick();을 데이터 수신 시마다 초기화하는 방식은
+  'Inter-character 타임아웃' (문자와 문자 사이의 수신 간격 타임아웃)을 구현한 것입니다. 이는 유용할 수 있지만,
+  전체 동작 시간을 예측할 수 없게 만들 수 있습니다. 예를 들어, 100ms 마다 1바이트씩 계속 데이터가 들어오면 함수가
+  영원히 끝나지 않을 수 있습니다.
+
+  ### 개선된 코드 제안
+
+  AT 명령어 응답 수신 시에는 두 가지 타임아웃과 종료 문자 검사를 함께 사용하는 것이 가장 안정적입니다.
+
+
+   * 전체 타임아웃 (Overall Timeout): 함수가 최대로 실행될 수 있는 시간.
+  `c
+  /**
+    * @brief  AT 명령 응답 문자열을 수신합니다.
+    * @param  p_tDrv: BoTnLE 드라이버 핸들
+    * @param  dwWaitTime_msec: 전체 타임아웃 시간 (ms)
+    * @retval 수신된 데이터의 길이, 또는 에러 코드
+    * @note   응답은 개행문자(\\r)를 만날 때까지 수신됩니다.
+    */
+  int32_t BoTnLE_Receive_AT_Command_String(BoTnLE523_Drv_t *p_tDrv, uint32_t dwWaitTime_msec)
+  {
+      uint32_t start_tick;
+      uint8_t temp_rx_data;
+      uint32_t rx_idx = 0;
+
+      if (p_tDrv == NULL) return BOTNLE_SYSTEM_ERR;
+
+      // 1. 작업 시작 전, 이전 데이터(쓰레기 값)를 모두 비웁니다.
+      BoTnLE_RxQueue_Init(p_tDrv);
+      memset(p_tDrv->uRx_Buff, 0, BOTNLE523_RX_BUFF_SZ);
+      p_tDrv->eBoTnLE_State = BOTNLE_STATE_RECEIVE;
+
+      start_tick = HAL_GetTick();
+
+      // 2. 루프 조건: 버퍼가 가득 차지 않았을 때까지 반복
+      while (rx_idx < (BOTNLE523_RX_BUFF_SZ - 1))
+      {
+          // 3. 전체 타임아웃 검사
+          if ((HAL_GetTick() - start_tick) > dwWaitTime_msec)
+          {
+              break; // 타임아웃 발생 시 루프 탈출
+          }
+
+          // 큐에서 데이터 가져오기
+          if (BoTnLE_RxQueue_Get(p_tDrv, &temp_rx_data) == 0) // 0: Success
+          {
+              // 4. 종료 문자(CR) 확인
+              if (temp_rx_data == BOTNLE_BLE_CR)
+              {
+                  break; // 응답의 끝이므로 루프 탈출
+              }
+
+              // 버퍼에 데이터 저장
+              p_tDrv->uRx_Buff[rx_idx++] = temp_rx_data;
+          }
+      }
+
+      p_tDrv->eBoTnLE_State = BOTNLE_STATE_IDLE;
+
+      // 5. 최종 결과 반환
+      if (rx_idx == 0)
+      {
+          return BOTNLE_RECEIVE_TIME_OUT; // 아무 데이터도 받지 못함 (타임아웃)
+      }
+
+      // uRx_Buff는 이미 NULL로 초기화 되어있으므로, 마지막은 NULL 문자임.
+      // 성공적으로 수신된 데이터의 길이를 반환
+      return rx_idx;
+  }
+  `
+
+  주요 변경점:
+  1.  종료 문자 검사: temp_rx_data == BOTNLE_BLE_CR 조건을 추가하여, 응답이 끝나면 즉시 수신을 멈추고 함수를
+  빠져나옵니다. 이렇게 하면 불필요한 대기 시간이 사라져 반응성이 크게 향상됩니다.
+  2.  명확한 반환 값:
+      *   성공 시: 수신된 데이터의 길이(rx_idx)를 반환합니다.
+      *   실패(타임아웃) 시: BOTNLE_RECEIVE_TIME_OUT 에러 코드를 반환합니다.
+  3.  단일 타임아웃: 데이터 수신 시 타임아웃을 초기화하는 로직을 제거하여, 함수가 예측 가능한 시간 내에 항상
+  종료되도록 보장합니다.
+  
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > temp_rx_data == BOTNLE_BLE_CR 조건을 추가하여, 응답이 끝나면 즉시 수신을 멈추> 이것이 가능할려면 다중     │
+│    응답을 하지 말아야 하는데 다중 응답을 할 경우 어떻게 처리 하지? 응답에 여러 개의 BOTNLE_BLE_CR 값이 있어  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 다중 응답에 대한 지적은 매우 정확하고 중요합니다. 제가 BOTNLE_BLE_CR만으로 응답의 끝을 판단하는 것을 제안한 것은
+  단일 라인 응답을 가정했기 때문이며, 지적하신 대로 여러 라인에 걸쳐 응답이 오는 경우에는 문제가 됩니다.
+
+  예를 들어, BLE 모듈이 아래와 같이 여러 줄의 응답을 보낼 수 있습니다.
+  +OK\r
+  +RSSI:-50\r
+  +CONNECT:1\r
+
+
+  이런 경우, 첫 번째 \r에서 수신을 멈추면 안 됩니다.
+
+  ### 다중 응답 처리를 위한 해결책: 이중 타임아웃 (Dual Timeout)
+
+  이 문제를 해결하는 가장 안정적인 방법은 2개의 타임아웃을 함께 사용하는 것입니다.
+
+
+   1. 전체 타임아웃 (Overall Timeout): 함수가 최대로 기다릴 수 있는 절대 시간입니다. (예: 500ms)
+  동작 로직:
+  1.  함수가 시작되면 '전체 타임아웃' 타이머를 설정합니다.
+  2.  큐에서 데이터를 계속 읽어 버퍼에 저장합니다.
+  3.  데이터가 하나라도 수신되면, '문자 간 타임아웃' 타이머를 계속해서 초기화합니다.
+  4.  만약 '문자 간 타임아웃'이 발생하면, "더 이상 들어올 데이터가 없으니 응답이 끝났다"고 판단하고 수신을
+  종료합니다.
+  5.  혹시라도 데이터가 끊임없이 들어오는 예외적인 상황이 발생하더라도, '전체 타임아웃'이 되면 강제로 함수를
+  종료하여 무한 대기를 방지합니다.
+
+  ### 개선된 코드 제안
+
+  이 로직을 반영하여 BoTnLE_Receive_AT_Command_String 함수를 다시 수정했습니다.
+
+
+  먼저 헤더 파일이나 소스 파일 상단에 문자 간 타임아웃 값을 정의합니다.
+
+
+  `c
+  // BoTnLE525BLE_nonOS.c 또는 .h 파일
+  #define BOTNLE_INTER_CHAR_TIMEOUT_MS 50 // 문자 수신 사이의 대기 시간 (50ms)
+  `
+
+  이제 함수를 아래와 같이 수정합니다.
+
+
+  `c
+  /**
+    * @brief  AT 명령 응답 문자열을 수신합니다. (다중 라인 응답 처리 가능)
+    * @param  p_tDrv: BoTnLE 드라이버 핸들
+    * @param  dwWaitTime_msec: 전체 타임아웃 시간 (ms)
+    * @retval 수신된 데이터의 길이, 또는 에러 코드
+    */
+  int32_t BoTnLE_Receive_AT_Command_String(BoTnLE523_Drv_t *p_tDrv, uint32_t dwWaitTime_msec)
+  {
+      uint32_t overall_timeout_tick; // 전체 타임아웃
+      uint32_t inter_char_timeout_tick; // 문자 간 타임아웃
+      uint8_t temp_rx_data;
+      uint32_t rx_idx = 0;
+
+      if (p_tDrv == NULL) return BOTNLE_SYSTEM_ERR;
+
+      // 1. 작업 시작 전, 큐와 버퍼를 초기화
+      BoTnLE_RxQueue_Init(p_tDrv);
+      memset(p_tDrv->uRx_Buff, 0, BOTNLE523_RX_BUFF_SZ);
+      p_tDrv->eBoTnLE_State = BOTNLE_STATE_RECEIVE;
+
+      overall_timeout_tick = HAL_GetTick() + dwWaitTime_msec;
+      inter_char_timeout_tick = HAL_GetTick() + BOTNLE_INTER_CHAR_TIMEOUT_MS;
+
+      // 2. 루프 조건: 버퍼가 가득 차지 않았을 때까지
+      while (rx_idx < (BOTNLE523_RX_BUFF_SZ - 1))
+      {
+          // 3. 전체 타임아웃 검사 (안전장치)
+          if (HAL_GetTick() > overall_timeout_tick)
+          {
+              break; // 전체 타임아웃 발생
+          }
+
+          // 큐에서 데이터 가져오기
+          if (BoTnLE_RxQueue_Get(p_tDrv, &temp_rx_data) == 0) // 데이터 수신 성공
+          {
+              p_tDrv->uRx_Buff[rx_idx++] = temp_rx_data;
+              // 데이터가 들어왔으므로, 문자 간 타임아웃을 다시 초기화
+              inter_char_timeout_tick = HAL_GetTick() + BOTNLE_INTER_CHAR_TIMEOUT_MS;
+          }
+          else // 큐에 데이터가 없음
+          {
+              // 4. 문자 간 타임아웃 검사
+              if (HAL_GetTick() > inter_char_timeout_tick)
+              {
+                  if (rx_idx > 0) // 이미 수신된 데이터가 있다면, 응답이 끝난 것으로 간주
+                  {
+                      break;
+                  }
+              }
+          }
+      }
+
+      p_tDrv->eBoTnLE_State = BOTNLE_STATE_IDLE;
+
+      // 5. 최종 결과 반환
+      if (rx_idx == 0)
+      {
+          return BOTNLE_RECEIVE_TIME_OUT; // 아무 데이터도 받지 못함
+      }
+
+      return rx_idx; // 수신된 데이터 길이 반환
+  }
+  `
+
+  이 "이중 타임아웃" 방식은 지적해주신 다중 응답 문제를 해결하면서, 동시에 예기치 못한 상황에서도 함수가 안전하게
+  종료될 수 있도록 보장하는 매우 안정적인 구조입니다.
+
+
+╭─────────────────────────────────────────────────────────────────────╮
+│  > BoTnLE_Receive_AT_Command_String() 코드를 읽어서 다시 검토 해줘  │
+╰─────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. 수정하신 BoTnLE_Receive_AT_Command_String() 코드를 포함한 파일을 다시 읽고 최종 검토를
+  진행하겠습니다.
+
+
+ ╭──────────────────────────────────────────────────╮
+ │ ✓  ReadFile USER\BoTnLE525\BoTnLE525BLE_nonOS.c  │
+ ╰──────────────────────────────────────────────────╯
+✦ 네, BoTnLE_Receive_AT_Command_String() 함수의 최신 코드를 읽고 검토했습니다.
+
+
+  결론적으로, 이중 타임아웃 로직이 아주 정확하게 잘 구현되었습니다. 다중 라인 응답을 안정적으로 처리할 수 있는
+  훌륭한 코드입니다.
+
+
+  최종 코드 검토
+  `c
+  int32_t BoTnLE_Receive_AT_Command_String(BoTnLE523_Drv_t *p_tDrv, uint32_t dwWaitTime_msec)
+  {
+    uint32_t overall_timeout_tick; // 전체 타임아웃
+    uint32_t inter_char_timeout_tick; // 문자 간 타임아웃
+    uint8_t temp_rx_data;
+    uint32_t rx_idx = 0;
+
+    if(p_tDrv == NULL) return BOTNLE_SYSTEM_ERR;
+
+    // 1. 큐와 버퍼 초기화 (OK)
+    gp_tBotLE_Drv = p_tDrv;
+    BoTnLE_RxQueue_Init(p_tDrv);
+    memset(p_tDrv->uRx_Buff, 0, BOTNLE523_RX_BUFF_SZ);
+    p_tDrv->eBoTnLE_State = BOTNLE_STATE_RECEIVE;
+
+    overall_timeout_tick = HAL_GetTick() + dwWaitTime_msec;
+    inter_char_timeout_tick = HAL_GetTick() + BOTNLE_INTER_CHAR_TIMEOUT_MS;
+
+    // 2. 루프 조건 (OK)
+    while( !(rx_idx >= (BOTNLE523_RX_BUFF_SZ-1) ) )
+    {
+      // 3. 전체 타임아웃 검사 (OK)
+      if (HAL_GetTick() > overall_timeout_tick) break;
+
+      if(BoTnLE_RxQueue_Get(p_tDrv, &temp_rx_data) == 0) // 데이터 수신 성공
+      {
+        p_tDrv->uRx_Buff[rx_idx++] = temp_rx_data;
+        // 문자 간 타임아웃 초기화 (OK)
+        inter_char_timeout_tick = HAL_GetTick() + BOTNLE_INTER_CHAR_TIMEOUT_MS;
+      }
+      else // 큐에 데이터 없음
+      {
+        // 4. 문자 간 타임아웃 검사 (OK)
+        if(HAL_GetTick() > inter_char_timeout_tick)
+        {
+          if (rx_idx > 0) // 수신된 데이터가 있으면 응답 종료로 판단
+          {
+            break;
+          }
+        }
+      }
+
+      HAL_Delay(1); // CPU 부하 감소 (OK)
+    }
+
+    p_tDrv->eBoTnLE_State = BOTNLE_STATE_IDLE;
+
+    // 5. 최종 결과 반환 (개선 제안 있음)
+    if(rx_idx == 0)
+    {
+      return BOTNLE_RECEIVE_TIME_OUT;
+    }
+    else
+    {
+      p_tDrv->dwRx_Idx = rx_idx;
+    }
+
+    return BOTNLE_SUCCESS;
+  }
+  `
+
+  ### 한 가지 작은 개선 제안
+
+  현재 함수는 성공 시 BOTNLE_SUCCESS(0)를, 실패 시 음수 값을 반환하고, 수신된 길이는 p_tDrv->dwRx_Idx에 저장하는
+  구조입니다. 이 구조도 좋지만, 일반적으로 이런 함수는 성공 시 수신된 길이를, 실패 시 음수 에러 코드를 반환하는
+  것이 더 직관적이고 사용하기 편리합니다.
+
+  호출한 쪽에서 int32_t len = BoTnLE_Receive_AT_Command_String(...) 와 같이 받은 후, if (len > 0) 으로 성공
+  여부와 길이를 한 번에 확인할 수 있기 때문입니다.
+
+
+  아래는 이 방식을 적용한 반환 값 처리 수정안입니다. (로직은 동일, 반환 값만 변경)
+
+
+  `c
+  // ... (함수 앞부분은 동일) ...
+
+    p_tDrv->eBoTnLE_State = BOTNLE_STATE_IDLE;
+
+    // 5. 최종 결과 반환 (수정 제안)
+    if(rx_idx == 0)
+    {
+      return BOTNLE_RECEIVE_TIME_OUT; // 아무 데이터도 받지 못함 (음수 에러 코드)
+    }
+
+    // 성공 시, 수신된 데이터의 길이를 직접 반환
+    p_tDrv->dwRx_Idx = rx_idx; // 드라이버 상태에도 길이를 저장하고
+    return rx_idx;             // 길이(양수)를 반환하여 성공을 알림
+  }
+  `
+
+
+  이렇게 수정하면 좋은 점:
+  함수를 호출하는 쪽에서 아래와 같이 코드를 간결하게 작성할 수 있습니다.
+
+
+  `c
+  // 사용 예시
+  int32_t received_len = BoTnLE_Receive_AT_Command_String(my_ble_driver, 1000);
+
+  if (received_len > 0)
+  {
+      // 성공: received_len 만큼 데이터가 my_ble_driver->uRx_Buff 에 들어있음
+      printf("Received %d bytes: %s\n", received_len, my_ble_driver->uRx_Buff);
+  }
+  else
+  {
+      // 실패: received_len 에는 BOTNLE_RECEIVE_TIME_OUT 같은 에러 코드가 들어있음
+      printf("Failed to receive. Error code: %d\n", received_len);
+  }
+  `
+
+
+  물론 현재 코드도 전혀 문제없으며 그대로 사용하셔도 됩니다. 이는 스타일에 따른 선택의 문제입니다.
+
+
+  총평:
+  논의를 통해 발전시킨 이중 타임아웃 로직이 완벽하게 구현되었습니다. 이제 이 드라이버는 훨씬 더 안정적으로 다양한
+  응답을 처리할 수 있을 것입니다. 수고하셨습니다
+  
+╭───────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > BoTnLE_Receive_AT_Command_String() 코드를 읽어서 마지막으로 검토 해줘 제시한 코드로 수정 했어  │
+╰───────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. 제안 드린 내용까지 수정하셨군요. 마지막으로 파일을 읽고 최종 검토를 해드리겠습니다.
+
+
+ ╭──────────────────────────────────────────────────╮
+ │ ✓  ReadFile USER\BoTnLE525\BoTnLE525BLE_nonOS.c  │
+ ╰──────────────────────────────────────────────────╯
+✦ 네, 최종 수정된 코드를 확인했습니다.
+
+  완벽합니다.
+
+  제안 드렸던 반환 값 수정까지 정확하게 반영되었습니다.
+
+
+  `c
+  // ... (앞부분 로직 동일)
+
+    p_tDrv->eBoTnLE_State = BOTNLE_STATE_IDLE;
+
+    // 5. 최종 결과 반환 (수정 완료)
+    if(rx_idx == 0)
+    {
+      return BOTNLE_RECEIVE_TIME_OUT; // 타임아웃 시 에러 코드 반환
+    }
+
+    p_tDrv->dwRx_Idx = rx_idx;
+    return rx_idx; // 성공 시 수신된 길이 반환
+  }
+  `
+
+
+  이제 BoTnLE_Receive_AT_Command_String 함수는 저희가 논의했던 모든 예외상황(다중 응답, 쓰레기 값, 타임아웃)을
+  안정적으로 처리하며, 함수를 사용하는 쪽에서도 반환 값을 통해 결과를 직관적으로 파악할 수 있는 매우 훌륭한
+  코드가 되었습니다.
+
+
+  오랜 시간 검토하고 수정하시느라 수고 많으셨습니다
+
+
+  

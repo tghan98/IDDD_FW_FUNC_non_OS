@@ -1,0 +1,880 @@
+╭─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > Input App을 구현 할건데                                                                                              │
+│    "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\L2_01_IDDD_Input_Interface"와          │
+│    "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L3_Application\IDDD_Input_App"로 코드를 작성 했어   │
+│    검토 하고 문제가 되는 사항을 설명하고 수정 내용을 제시만 하고 동작을 설명 해줘                                       │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+ ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ✔ ReadManyFiles Will attempt to read and concatenate files using patterns:…                                   │
+ │                                                                                                                │
+ │                                                                                                                │
+ │    ### ReadManyFiles Result (Target Dir: `D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M`)         │
+ │                                                                                                                │
+ │    No files were read and concatenated based on the criteria.                                                  │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ✔ ReadFolder USER\\L2_01_IDDD_Input_Interface                                                                 │
+ │                                                                                                                │
+ │    Listed 2 item(s).                                                                                           │
+ │ ✔ ReadFolder USER\L3_Application\IDDD_Input_App                                                               │
+ │                                                                                                                │
+ │    Listed 2 item(s).                                                                                           │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ✔ ReadManyFiles Will attempt to read and concatenate files using patterns:…                                   │
+ │                                                                                                                │
+ │                                                                                                                │
+ │    ### ReadManyFiles Result (Target Dir: `D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M`)         │
+ │                                                                                                                │
+ │    Successfully read and concatenated content from **4 file(s)**.                                              │
+ │                                                                                                                │
+ │    **Processed Files:**                                                                                        │
+ │    - `USER/L2_Interface/L2_01_IDDD_Input_Interface/IDDD_Input_Interface.c`                                     │
+ │    - `USER/L2_Interface/L2_01_IDDD_Input_Interface/IDDD_Input_Interface.h`                                     │
+ │    - `USER/L3_Application/IDDD_Input_App/IDDD_Input_App.c`                                                     │
+ │    - `USER/L3_Application/IDDD_Input_App/IDDD_Input_App.h`                                                     │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+✦ 네, 알겠습니다. 작성하신 L2 인터페이스와 L3 애플리케이션 코드를 모두 검토했습니다.
+
+  전체적으로 버튼과 센서 입력을 처리하는 기본 구조는 잘 잡혀있지만, 우리가 이전에 논의했던 아키텍처 원칙과 어긋나는 부분
+  및 코드의 안정성을 해칠 수 있는 몇 가지 잠재적인 문제점이 발견되었습니다.
+
+  아래에 문제점을 먼저 설명하고, 이를 개선한 코드를 제시하며 어떻게 동작하는지 설명해 드리겠습니다.
+
+  검토 결과 및 문제점
+
+   1. 아키텍처 불일치 (L2와 L3의 역할 혼동)
+       * 문제점: 현재 코드는 L2 인터페이스(IDDD_Input_Interface_Init)가 FreeRTOS 큐(g_xIDDD_Input_Cmd_QueHandle)를 직접
+         생성하고 소유하고 있습니다. 이는 우리가 Display 모듈에서 정립했던 "L3 애플리케이션이 RTOS 자원(태스크, 큐)을
+         소유하고, L2는 단순히 API를 제공한다"는 원칙과 정반대입니다.
+       * 영향: L2 인터페이스가 FreeRTOS에 직접 의존하게 되어 다른 환경에서의 재사용이 불가능해지고, 시스템의 제어 흐름이
+         모듈마다 달라져 전체 구조의 일관성이 깨집니다.
+
+   2. 데이터 오염 위험 (Race Condition)
+       * 문제점: IDDD_Input_Task에서 StartStopButton_Run, CodeChipButton_Run, CassetteButton_Run 세 함수가 메시지를 보낼
+         때, 모두 하나의 전역 변수 `g_tSendCmd`를 공유하여 데이터를 준비합니다.
+       * 영향: 지금은 코드가 단순하여 문제가 드러나지 않을 수 있지만, 만약 하나의 버튼을 처리하는 도중 다른 인터럽트나
+         이벤트가 발생하면 g_tSendCmd의 내용이 덮어쓰여 엉뚱한 메시지가 전송될 수 있는 잠재적인 버그(Race Condition)를
+         가지고 있습니다. 전역 변수 대신 지역 변수를 사용하는 것이 훨씬 안전합니다.
+
+   3. 코드 중복
+       * 문제점: StartStopButton_Run, CodeChipButton_Run, CassetteButton_Run 세 함수의 내부 로직은 p_tCmd->dwCmd에
+         할당하는 값만 다를 뿐, 사실상 완전히 동일합니다.
+       * 영향: 비슷한 코드가 여러 번 반복되어 코드의 양이 불필요하게 늘어나고, 나중에 버튼 처리 로직을 수정해야 할 때 세
+         군데를 모두 수정해야 하므로 유지보수가 어렵습니다.
+
+  ---
+
+  수정 제안 코드
+
+  이러한 문제점들을 해결하기 위해, 우리가 Display 모듈에서 정립했던 아키텍처에 맞춰 코드를 수정한 버전을 아래에
+  제시합니다.
+
+  1. `IDDD_Input_Interface.h` (L2 인터페이스 헤더) - 변경 없음
+
+   * 이 파일은 외부에서 사용할 API와 자료구조를 정의하므로 그대로 유지합니다.
+
+  2. `IDDD_Input_Interface.c` (L2 인터페이스 구현)
+
+   * 역할 변경: 큐를 직접 생성하는 대신, L3 애플리케이션이 생성한 큐의 핸들을 받아와 메시지를 보내는 '우편함' 역할만
+     합니다.
+
+    1 #include "IDDD_Input_Interface.h"
+    2 #include "IDDD_Input_App.h" // L3 App의 함수를 호출하기 위해 포함
+    3
+    4 // L2 인터페이스가 내부적으로 저장할 L3 큐 핸들
+    5 static QueueHandle_t g_input_queue_handle = NULL;
+    6
+    7 /**
+    8  * @brief Input 시스템을 초기화합니다. (내부적으로 L3 태스크를 생성)
+    9  */
+   10 int32_t IDDD_Input_Interface_Init(void)
+   11 {
+   12     // 1. L3의 태스크 생성 함수를 호출합니다.
+   13     if (IDDD_Input_App_CreateTask(IDDD_INPUT_APP_PRIO, IDDD_INPUT_APP_MEM) != 0)
+   14     {
+   15         return -1; // L3 태스크 생성 실패
+   16     }
+   17
+   18     // 2. 생성된 큐의 핸들을 한번만 가져와서 내부 변수에 저장합니다.
+   19     g_input_queue_handle = IDDD_Input_App_GetQueueHandle();
+   20     if (g_input_queue_handle == NULL)
+   21     {
+   22         return -2; // 큐 핸들을 가져오기 실패
+   23     }
+   24
+   25     return 0;
+   26 }
+   27
+   28 /**
+   29  * @brief SystemControl 등 다른 모듈에서 Input App으로 명령을 보낼 때 사용합니다.
+   30  */
+   31 int32_t IDDD_InputCmd_Send(InputCmd_t *p_tSendMem, uint16_t wPutWaitTime)
+   32 {
+   33     if (g_input_queue_handle == NULL) return OS_SYS_ERR;
+   34
+   35     if (xQueueSend(g_input_queue_handle, p_tSendMem, wPutWaitTime) != pdPASS)
+   36     {
+   37         return OS_QUE_FULL;
+   38     }
+   39     return 0;
+   40 }
+   41
+   42 /**
+   43  * @brief SystemControl 등 다른 모듈에서 Input App이 보낸 이벤트를 받을 때 사용합니다.
+   44  */
+   45 int32_t IDDD_InputCmd_Get(InputCmd_t *p_tSendMem, uint16_t wGetWaitTime)
+   46 {
+   47     if (g_input_queue_handle == NULL) return OS_SYS_ERR;
+   48
+   49     if (xQueueReceive(g_input_queue_handle, p_tSendMem, wGetWaitTime) != pdPASS)
+   50     {
+   51         return OS_QUE_EMPTY;
+   52     }
+   53     return 0;
+   54 }
+
+  3. `IDDD_Input_App.h` (L3 애플리케이션 헤더)
+
+   * 역할: L2 인터페이스가 호출할 수 있도록, 태스크 생성 함수와 큐 핸들 반환 함수를 외부에 공개합니다.
+
+    1 #ifndef __IDDD_INPUT_APP_H__
+    2 #define __IDDD_INPUT_APP_H__
+    3
+    4 #include "main.h"
+    5 #include "FreeRTOS.h"
+    6 #include "queue.h"
+    7
+    8 // OS 설정값들을 헤더에서 관리하여 L2에서도 참조할 수 있게 함
+    9 #define IDDD_INPUT_APP_MEM      128
+   10 #define IDDD_INPUT_APP_PRIO     (tskIDLE_PRIORITY + 2)
+   11
+   12 /**
+   13  * @brief InputApp의 태스크와 큐를 생성합니다. L2 인터페이스에서 호출됩니다.
+   14  */
+   15 int32_t IDDD_Input_App_CreateTask(uint32_t priority, uint16_t stack_size_words);
+   16
+   17 /**
+   18  * @brief 생성된 큐의 핸들을 반환합니다. L2 인터페이스에서 사용합니다.
+   19  */
+   20 QueueHandle_t IDDD_Input_App_GetQueueHandle(void);
+   21
+   22 #endif /* __IDDD_INPUT_APP_H__ */
+
+  4. `IDDD_Input_App.c` (L3 애플리케이션 구현)
+
+   * 역할 변경: 이제 큐를 직접 소유하고 관리합니다. 중복 코드를 제거하고 안전한 지역 변수를 사용합니다.
+
+    1 #include "IDDD_Input_App.h"
+    2 #include "hs_Button_Drv.h"
+    3 #include "IDDD_Input_Interface.h" // Send/Get 함수를 사용하기 위해 포함
+    4
+    5 // --- 내부 전용(static) 전역 변수 ---
+    6 static TaskHandle_t  g_input_task_handle = NULL;
+    7 static QueueHandle_t g_input_queue = NULL; // L3가 큐를 직접 소유
+    8
+    9 static hsButton_t g_start_button;
+   10 static hsButton_t g_codechip_sensor;
+   11 static hsButton_t g_cassette_sensor;
+   12
+   13 // --- Private function prototypes ---
+   14 static void IDDD_Input_Task(void *p_vParam);
+   15 // 중복 코드를 제거하기 위한 헬퍼 함수
+   16 static void CheckAndSendEvent(hsButton_t* pButton, Input_Cmd_t cmd_type);
+   17
+   18
+   19 // --- 외부 공개 함수 ---
+   20 int32_t IDDD_Input_App_CreateTask(uint32_t priority, uint16_t stack_size_words)
+   21 {
+   22     // 1. 큐를 먼저 생성
+   23     g_input_queue = xQueueCreate(10, sizeof(InputCmd_t));
+   24     if (g_input_queue == NULL) return -1;
+   25
+   26     // 2. 태스크 생성
+   27     BaseType_t status = xTaskCreate(IDDD_Input_Task, "InputApp", stack_size_words, NULL, priority,
+      &g_input_task_handle);
+   28     if (status != pdPASS) return -2;
+   29
+   30     return 0;
+   31 }
+   32
+   33 QueueHandle_t IDDD_Input_App_GetQueueHandle(void)
+   34 {
+   35     return g_input_queue;
+   36 }
+   37
+   38
+   39 // --- 내부 동작 ---
+   40 static void IDDD_Input_Task(void *p_vParam)
+   41 {
+   42     // 버튼/센서 드라이버 초기화
+   43     hsButton_Init(&g_start_button,     PC_SW_SIG_GPIO_Port, PC_SW_SIG_Pin,   GPIO_PIN_SET);
+   44     hsButton_Init(&g_codechip_sensor,  CC_IN_CK_GPIO_Port,  CC_IN_CK_Pin,    GPIO_PIN_RESET);
+   45     hsButton_Init(&g_cassette_sensor,  INSERT_SW_GPIO_Port, INSERT_SW_Pin,   GPIO_PIN_SET);
+   46
+   47     for(;;)
+   48     {
+   49         // 헬퍼 함수를 사용하여 중복 제거 및 안전한 이벤트 처리
+   50         CheckAndSendEvent(&g_start_button,    cmdINPUT_BUTTON);
+   51         CheckAndSendEvent(&g_codechip_sensor, cmdINPUT_CODECHIP);
+   52         CheckAndSendEvent(&g_cassette_sensor, cmdINPUT_CASSTTE);
+   53
+   54         // TODO: 배터리 레벨 체크 로직 추가
+   55         // dwCheck = Battery_Level_Run(&g_tSendCmd);
+   56         // if(dwCheck) IDDD_INPUT_ERR(dwCheck);
+   57
+   58         vTaskDelay(pdMS_TO_TICKS(20));
+   59     }
+   60 }
+   61
+   62 // 중복 코드를 제거한 헬퍼 함수
+   63 static void CheckAndSendEvent(hsButton_t* pButton, Input_Cmd_t cmd_type)
+   64 {
+   65     // 전역 변수 대신 안전한 지역 변수 사용
+   66     InputCmd_t local_cmd;
+   67     BtnEvent_t event = hsButton_Update(pButton);
+   68
+   69     if (event != BTN_EVENT_NONE)
+   70     {
+   71         local_cmd.dwCmd = cmd_type;
+   72         local_cmd.dwData[0] = event;
+   73         local_cmd.dwData[1] = 0;
+   74         local_cmd.dwData[2] = 0;
+   75         local_cmd.dwData[3] = 0;
+   76
+   77         // L2 인터페이스의 Send 함수를 통해 큐에 전송
+   78         IDDD_InputCmd_Send(&local_cmd, 0);
+   79     }
+   80 }
+
+  수정된 코드의 동작 설명
+
+   1. 초기화 흐름 (System -> L2 -> L3):
+       * 시스템이 시작되면 User_Main.c의 System_Init()에서 IDDD_Input_Interface_Init()(L2)를 호출합니다.
+       * L2의 IDDD_Input_Interface_Init()은 L3의 IDDD_Input_App_CreateTask()를 호출하여 태스크와 큐 생성을 '지시'합니다.
+       * L3의 IDDD_Input_App_CreateTask()가 실제 FreeRTOS 태스크와 큐를 생성하고 소유합니다.
+       * L2는 다시 L3의 IDDD_Input_App_GetQueueHandle()을 호출하여 생성된 큐의 주소(핸들)를 얻어와 내부 변수
+         g_input_queue_handle에 저장해 둡니다.
+
+   2. 이벤트 발생 및 처리 흐름:
+       * L3의 IDDD_Input_Task는 20ms마다 깨어나 CheckAndSendEvent 함수를 통해 3개의 입력(버튼, 코드칩, 카세트)을 순서대로
+         확인합니다.
+       * CheckAndSendEvent 함수는 hsButton_Update를 호출하여 이벤트(Short/Long Press 등)가 발생했는지 확인합니다.
+       * 이벤트가 발생했다면, 안전한 지역 변수 `local_cmd`에 이벤트 종류와 데이터를 담습니다.
+       * 데이터가 담긴 local_cmd를 L2 인터페이스 함수인 IDDD_InputCmd_Send()에 전달하여 SystemControl이 받을 수 있도록
+         큐에 보냅니다.
+       * 이 과정에서 전역 변수를 사용하지 않으므로 데이터가 섞일 위험이 없고, 중복된 코드가 없어 구조가 매우 명확하고
+         간결합니다.
+
+  이 구조는 우리가 함께 정립한 계층적 아키텍처 원칙을 일관되게 따르므로, 시스템 전체의 안정성과 유지보수성을 크게
+  향상시킬 수 있습니다.
+
+
+╭───────────────────────────────────────╮
+│  > InputCmd_t 는 어디에 있어야 하지?  │
+╰───────────────────────────────────────╯
+
+✦ InputCmd_t의 현재 위치가 정확히 맞습니다.
+
+  `D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\L2_01_IDDD_Input_Interface\IDDD_Input_In
+  terface.h` 에 있어야 합니다.
+
+  설명
+
+  InputCmd_t 구조체는 Input 모듈과 SystemControl 같은 다른 모듈이 서로 주고받는 메시지의 형식(언어)을 정의하는
+  약속입니다.
+
+  L2 인터페이스(IDDD_Input_Interface.h)는 바로 그 약속을 외부에 공개하는 '공식 창구(API)' 역할을 합니다.
+
+  따라서, Input 모듈과 통신하고 싶은 다른 모듈은 IDDD_Input_Interface.h 파일만 포함(#include)하면 InputCmd_t가 무엇인지
+  알 수 있게 되므로, 현재 위치가 가장 이상적이고 올바른 설계입니다.
+
+╭─────────────────────────────────────────────────────╮
+│  > IDDD_InputCmd_Send() Full인지 확인 안해도 되나?  │
+╰─────────────────────────────────────────────────────╯
+
+✦ 네, 매우 중요한 부분을 정확하게 지적하셨습니다.
+
+  결론부터 말씀드리면, 확인해야 하는 것이 맞습니다. 제가 제시해 드린 IDDD_Input_App.c 코드에는 그 확인 로직이
+  빠져있었습니다. 이 부분을 지적해주셔서 감사합니다.
+
+  문제점 설명
+
+  제가 제시한 CheckAndSendEvent 함수는 다음과 같이 IDDD_InputCmd_Send를 호출만 하고 반환 값을 무시합니다.
+
+   1 // 기존의 잘못된 코드
+   2 static void CheckAndSendEvent(...)
+   3 {
+   4     // ...
+   5     // 반환 값을 확인하지 않음
+   6     IDDD_InputCmd_Send(&local_cmd, 0);
+   7 }
+
+  만약 SystemControl_Task가 어떤 이유로 메시지를 제때 처리하지 못해 큐(Queue)가 가득 차게 되면, IDDD_InputCmd_Send
+  함수는 OS_QUE_FULL 에러를 반환하지만 Input_Task는 이를 무시하고 그냥 지나가게 됩니다.
+
+  결과적으로, 사용자가 버튼을 눌렀는데도 시스템이 아무 반응도 하지 않는 현상이 발생할 수 있으며, 개발자는 왜 이런 일이
+  발생했는지 원인을 찾기 매우 어렵게 됩니다.
+
+  수정 제안 코드
+
+  따라서 CheckAndSendEvent 함수는 IDDD_InputCmd_Send의 반환 값을 반드시 확인하고, 에러 발생 시 적절한 처리를 해주어야
+  합니다.
+
+    1 // IDDD_Input_App.c
+    2
+    3 static void CheckAndSendEvent(hsButton_t* pButton, Input_Cmd_t cmd_type)
+    4 {
+    5     InputCmd_t local_cmd;
+    6     BtnEvent_t event = hsButton_Update(pButton);
+    7
+    8     if (event != BTN_EVENT_NONE)
+    9     {
+   10         local_cmd.dwCmd = cmd_type;
+   11         local_cmd.dwData[0] = event;
+   12         local_cmd.dwData[1] = 0;
+   13         local_cmd.dwData[2] = 0;
+   14         local_cmd.dwData[3] = 0;
+   15
+   16         // --- 수정된 부분 ---
+   17         // Send 함수의 반환 값을 확인합니다.
+   18         int32_t dwCheck = IDDD_InputCmd_Send(&local_cmd, 0);
+   19         if (dwCheck != 0)
+   20         {
+   21             // 큐가 가득 찼을 때의 에러 처리 로직
+   22             // 예: 디버그 메시지 출력, 에러 상태 전파 등
+   23             // 현재로서는 이벤트를 무시하고 넘어가는 것이 일반적입니다.
+   24             // printf("Input command queue is full. Event dropped.\r\n");
+   25             IDDD_INPUT_ERR(dwCheck); // 기존 코드의 에러 처리 방식을 활용
+   26         }
+   27     }
+   28 }
+
+  동작 설명
+
+   1. CheckAndSendEvent 함수는 버튼 이벤트를 감지하면 IDDD_InputCmd_Send를 호출하여 큐에 메시지를 보냅니다.
+   2. 이때 IDDD_InputCmd_Send 함수가 0이 아닌 값(예: OS_QUE_FULL)을 반환하면, if (dwCheck != 0) 조건문이 참이 됩니다.
+   3. 조건문 안에서는 이 예외 상황을 처리하는 코드를 실행합니다. 가장 간단한 방법은 디버그 메시지를 출력하여 개발자에게
+      "큐가 가득 차서 이벤트를 버렸다"고 알려주는 것입니다. 또는 정의해두신 IDDD_INPUT_ERR() 매크로를 호출하여 시스템
+      에러로 처리할 수도 있습니다.
+
+  이렇게 수정하면, 시스템이 비정상적인 상태에 빠졌을 때 이를 즉시 감지하고 대응할 수 있어 훨씬 더 안정적이고 디버깅하기
+  쉬운 코드가 됩니다. 매우 중요한 지적이었습니다.
+  
+  
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L1_Drive\L1_01_Component\L1_01_06_IDDD_ADC_Manager\ │
+│    IDDD_ADC_Manager.c"의 IDDD_ADC_Manager_Read_Polling()로 dwCheck = Battery_Level_Run(&g_tSendCmd); 함수를 구현 하고   │
+│    싶어 어떻게해야 하지? IDDD_InputCmd_Send()를 사용 해야 할것 같은데... 코드를 제시만 해주고 설명 해줄래?              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. IDDD_ADC_Manager_Read_Polling()을 사용하여 배터리 잔량을 주기적으로 확인하고, 그 결과를
+  IDDD_InputCmd_Send()로 보고하는 Battery_Level_Run() 함수를 구현하는 방법을 코드로 제시하고 설명해 드리겠습니다.
+
+  이 기능은 IDDD_Input_App.c 파일 내에 구현하는 것이 가장 적합합니다.
+
+  수정 제안 코드
+
+  먼저 IDDD_Input_App.c 파일에 Battery_Level_Run 함수와 관련 로직을 추가합니다.
+
+  1. `IDDD_Input_App.c` 파일에 헤더 및 정의 추가
+
+    1 // IDDD_Input_App.c 상단
+    2
+    3 /* Includes ------------------------------------------------------------------*/
+    4 #include "IDDD_Input_App.h"
+    5 #include "hs_Button_Drv.h"
+    6 #include "IDDD_Input_Interface.h"
+    7 // --- 추가 ---
+    8 // ADC 매니저를 사용하기 위해 헤더를 포함합니다.
+    9 #include "IDDD_ADC_Manager_Drv.h"
+   10
+   11 /* Const --------------------------------------------------------------------- */
+   12 // ... (기존 Const 정의) ...
+   13
+   14 // --- 추가 ---
+   15 // 배터리 레벨 정의
+   16 typedef enum
+   17 {
+   18     BAT_LVL_0, // 0칸 (Blink)
+   19     BAT_LVL_1, // 1칸
+   20     BAT_LVL_2, // 2칸
+   21     BAT_LVL_3, // 3칸
+   22 } Battery_Level_t;
+
+  2. `IDDD_Input_App.c` 파일에 `Battery_Level_Run` 함수 구현
+
+    1 // IDDD_Input_App.c 파일의 하단에 함수 추가
+    2
+    3 /**
+    4  * @brief  배터리 전압을 주기적으로 체크하여 변경되었을 경우에만 이벤트를 전송합니다.
+    5  * @param  None
+    6  * @retval 0: 성공, 그 외: 실패
+    7  */
+    8 int32_t Battery_Level_Run(void)
+    9 {
+   10     int32_t dwCheck = 0;
+   11     uint32_t adc_value = 0;
+   12     Battery_Level_t current_level;
+   13
+   14     // 이전에 전송한 배터리 레벨을 기억하기 위한 static 변수
+   15     // 0xFF와 같이 유효하지 않은 값으로 초기화하여 처음에는 무조건 전송하도록 함
+   16     static Battery_Level_t last_sent_level = 0xFF;
+   17
+   18     // 1. ADC 매니저를 통해 배터리의 ADC 값을 안전하게 읽어옵니다.
+   19     dwCheck = IDDD_ADC_Manager_Read_Polling(ADC_MAN_CH_BAT, &adc_value);
+   20     if (dwCheck != 0)
+   21     {
+   22         // ADC 읽기 실패
+   23         return dwCheck;
+   24     }
+   25
+   26     // 2. 읽어온 ADC 값으로 현재 배터리 레벨을 판단합니다.
+   27     if (adc_value >= IDDD_BAT_3_VOLT)
+   28     {
+   29         current_level = BAT_LVL_3;
+   30     }
+   31     else if (adc_value >= IDDD_BAT_2_VOLT)
+   32     {
+   33         current_level = BAT_LVL_2;
+   34     }
+   35     else if (adc_value >= IDDD_BAT_1_VOLT)
+   36     {
+   37         current_level = BAT_LVL_1;
+   38     }
+   39     else
+   40     {
+   41         current_level = BAT_LVL_0;
+   42     }
+   43
+   44     // 3. 이전에 보낸 레벨과 현재 레벨이 다를 경우에만 이벤트를 전송합니다.
+   45     if (last_sent_level != current_level)
+   46     {
+   47         InputCmd_t local_cmd; // 안전한 지역 변수 사용
+   48
+   49         local_cmd.dwCmd = cmdINPUT_BAT_LVL;
+   50         local_cmd.dwData[0] = current_level; // 판단된 레벨을 데이터로 전송
+   51         local_cmd.dwData[1] = 0;
+   52         local_cmd.dwData[2] = 0;
+   53         local_cmd.dwData[3] = 0;
+   54
+   55         // 4. Input 인터페이스를 통해 SystemControl로 명령을 전송합니다.
+   56         dwCheck = IDDD_InputCmd_Send(&local_cmd, 0);
+   57         if (dwCheck == 0)
+   58         {
+   59             // 전송에 성공했을 때만 마지막 레벨을 업데이트
+   60             last_sent_level = current_level;
+   61         }
+   62         else
+   63         {
+   64             // 큐가 가득 차는 등 전송 실패 시 에러 처리
+   65             IDDD_INPUT_ERR(dwCheck);
+   66         }
+   67     }
+   68
+   69     return dwCheck;
+   70 }
+
+  3. `IDDD_Input_Task` 내에서 함수 호출
+
+  IDDD_Input_Task의 무한 루프 안에서 Battery_Level_Run 함수를 호출하도록 코드를 추가합니다.
+
+    1 // IDDD_Input_App.c
+    2
+    3 void IDDD_Input_Task(void *p_vParam)
+    4 {
+    5     int32_t dwCheck = 0; // dwCheck 변수 선언 추가
+    6
+    7     // ... (버튼 초기화 코드) ...
+    8
+    9     for(;;)
+   10     {
+   11         // 버튼 및 센서 이벤트 처리
+   12         CheckAndSendEvent(&g_start_button,    cmdINPUT_BUTTON);
+   13         CheckAndSendEvent(&g_codechip_sensor, cmdINPUT_CODECHIP);
+   14         CheckAndSendEvent(&g_cassette_sensor, cmdINPUT_CASSTTE);
+   15
+   16         // --- 추가 ---
+   17         // 배터리 레벨 체크 로직 호출
+   18         dwCheck = Battery_Level_Run();
+   19         if(dwCheck != 0 && dwCheck != OS_QUE_FULL) // 큐 Full 에러는 치명적이지 않으므로 제외
+   20         {
+   21             IDDD_INPUT_ERR(dwCheck);
+   22         }
+   23
+   24         vTaskDelay(pdMS_TO_TICKS(IDDD_INPUT_RUN_TICK_MS));
+   25     }
+   26 }
+
+  코드 설명
+
+   1. 상태 기반 이벤트 전송 (Stateful Logic):
+       * Battery_Level_Run 함수는 static 변수인 last_sent_level을 사용하여 이전에 시스템에 보고했던 배터리 레벨을
+         기억합니다.
+       * ADC 값을 읽어 현재 레벨을 판단한 후, 이전에 보냈던 레벨과 다를 경우에만 IDDD_InputCmd_Send()를 호출합니다.
+       * 장점: 이렇게 하면 배터리 잔량에 변화가 있을 때만 메시지를 보내므로, 20ms마다 불필요한 메시지를 계속 보내 큐를
+         낭비하고 SystemControl_Task를 귀찮게 하는 일을 막을 수 있습니다.
+
+   2. 안전한 자원 접근:
+       * ADC 값을 읽을 때, 우리가 만들어 둔 IDDD_ADC_Manager_Read_Polling() 함수를 호출합니다.
+       * 장점: 이 함수는 내부적으로 뮤텍스(Mutex)로 보호되므로, 만약 다른 태스크(예: TRF 측정)가 ADC를 사용하고 있더라도
+         안전하게 순서를 기다려 배터리 값을 읽어올 수 있습니다.
+
+   3. 명령(Command) 생성 및 전송:
+       * 레벨의 변화가 감지되면, 안전한 지역 변수 `local_cmd`를 선언하여 메시지를 준비합니다.
+       * dwCmd에는 cmdINPUT_BAT_LVL을, dwData[0]에는 판단된 배터리 레벨(0~3)을 넣어 IDDD_InputCmd_Send() 함수로
+         전송합니다.
+       * SystemControl_Task는 이 메시지를 받아 dwData[0]의 값을 보고 현재 배터리 상태를 파악하여 디스플레이에 표시하는
+         등의 동작을 수행하게 됩니다.
+
+  이 구조를 통해, 배터리 측정 로직은 Input_App 내에 캡슐화되고, 다른 모듈과의 상호작용은 이전에 설계한 인터페이스를 통해
+  일관되게 이루어져 시스템 전체의 안정성과 유지보수성이 향상됩니다.
+
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > 배터리 체크 회로도는 "D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\설계문서\배터리게이지.png"이고   │
+│    배터리 완충에는 4.2V안 3.7V 리튬폴리머를 사용 할 때 IDDD_BAT_3_VOLT...IDDD_BAT_1_VOLT의 값을 정의 해줄래?         │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. 배터리 회로도와 3.7V 리튬 폴리머 배터리(완충 4.2V) 사양을 바탕으로, IDDD_BAT_3_VOLT 등의 매크로 값들을
+  계산하여 정의해 드리겠습니다.
+
+  계산을 위한 가정
+
+  먼저, 정확한 계산을 위해 몇 가지 일반적인 가정을 하겠습니다.
+
+   1. ADC 해상도: STM32U0 시리즈의 ADC는 12비트이므로, ADC의 최대 값은 4095입니다.
+   2. ADC 기준 전압 (Vref+): MCU의 ADC 기준 전압은 전원 전압과 동일한 3.3V라고 가정합니다.
+
+  만약 이 가정들이 실제와 다르다면, 아래 계산식에 실제 값을 대입하여 다시 계산해야 합니다.
+
+  계산 원리
+
+   1. 전압 분배: 회로도에 따라, 두 개의 1MΩ 저항이 배터리 전압(V_BAT)을 정확히 절반으로 나누어 ADC 핀으로 보냅니다.
+       * V_ADC = V_BAT / 2
+
+   2. ADC 값 변환 공식: ADC 값은 ADC핀의 전압을 기준으로 다음과 같이 계산됩니다.
+       * ADC_Value = (V_ADC / Vref+) * 4095
+
+   3. 최종 공식: 위 두 식을 합치면, 실제 배터리 전압(V_BAT)으로 ADC 값을 계산하는 최종 공식이 나옵니다.
+       * ADC_Value = ( (V_BAT / 2) / 3.3V ) * 4095
+       * ADC_Value = (V_BAT / 6.6) * 4095
+
+  배터리 레벨 별 전압 기준 설정
+
+  리튬 폴리머 배터리의 비선형적인 방전 특성을 고려하여, 각 레벨의 기준이 되는 배터리 전압(V_BAT)을 다음과 같이 설정하는
+  것이 일반적입니다.
+
+   * 레벨 3 (3칸): 배터리가 75% 이상일 때. 3.9V를 기준으로 잡습니다.
+   * 레벨 2 (2칸): 배터리가 50% 이상일 때. 3.7V (공칭 전압)를 기준으로 잡습니다.
+   * 레벨 1 (1칸): 배터리가 25% 이상일 때. 3.5V를 기준으로 잡습니다.
+   * 레벨 0 (점멸): 배터리가 거의 없을 때. 3.5V 미만일 경우입니다.
+
+  최종 매크로 값 계산 및 정의
+
+  위 공식을 사용하여 각 레벨의 기준 전압에 해당하는 ADC 값을 계산합니다.
+
+   * IDDD\_BAT\_3\_VOLT (3.9V 기준):
+       * (3.9 / 6.6) * 4095 = 2419.7  ->  2420
+
+   * IDDD\_BAT\_2\_VOLT (3.7V 기준):
+       * (3.7 / 6.6) * 4095 = 2295.6  ->  2296
+
+   * IDDD\_BAT\_1\_VOLT (3.5V 기준):
+       * (3.5 / 6.6) * 4095 = 2171.5  ->  2172
+
+  아래 코드를 IDDD_Input_App.c 파일 상단의 define 영역에 붙여넣거나 기존 값을 수정하시면 됩니다.
+
+    1 // IDDD_Input_App.c
+    2
+    3 /* Const --------------------------------------------------------------------- */
+    4
+    5 // ...
+    6
+    7 // 배터리 레벨 ADC 값 정의 (12비트 ADC, Vref=3.3V 기준)
+    8 #define IDDD_BAT_3_VOLT                   2420  // 3.9V 이상일 때 (3칸)
+    9 #define IDDD_BAT_2_VOLT                   2296  // 3.7V 이상일 때 (2칸)
+   10 #define IDDD_BAT_1_VOLT                   2172  // 3.5V 이상일 때 (1칸)
+   11 // 2172 미만일 경우 0칸(점멸)으로 처리됩니다.
+
+╭─────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > Battery_Level_t는 IDDD_Input_Interface.h에 위치하는게 좋을것 같은데 너의 생각은 어떻지?  │
+╰─────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 또 한 번의 훌륭한 지적입니다. 맞습니다, Battery_Level_t는 IDDD_Input_Interface.h에 위치하는 것이 훨씬 더 좋은
+  설계입니다.
+
+  제가 IDDD_Input_App.c 내부에 Battery_Level_t를 정의한 것은 실수이며, 제안해주신 대로 변경하는 것이 맞습니다.
+
+  왜 IDDD_Input_Interface.h가 더 좋은 위치인가?
+
+   1. '공개된 약속(Public Contract)'의 일부: Battery_Level_t는 Input_App이 보내는 cmdINPUT_BAT_LVL 메시지의 dwData[0]에
+      어떤 값이 들어가는지를 정의하는 "공용 언어"입니다. 메시지를 받는 SystemControl_Task는 이 "언어"를 알아야 dwData[0]에
+      담긴 0, 1, 2, 3이 각각 무엇을 의미하는지 해석할 수 있습니다.
+
+   2. 안전한 코드 작성 (No Magic Numbers):
+       * 만약 Battery_Level_t가 Input_App.c에만 있다면, SystemControl_Task는 if (cmd.dwData[0] == 3) 과 같이 의미를 알 수
+         없는 '매직 넘버'를 사용해야 합니다.
+       * IDDD_Input_Interface.h에 Battery_Level_t를 정의하면, SystemControl_Task는 if (cmd.dwData[0] == BAT_LVL_3) 와 같이
+         훨씬 안전하고 가독성 높은 코드를 작성할 수 있습니다.
+
+  수정 제안 코드
+
+  1. `IDDD_Input_App.c` 에서 `Battery_Level_t` 정의 삭제
+
+    1 // IDDD_Input_App.c
+    2
+    3 /* Includes ------------------------------------------------------------------*/
+    4 // ...
+    5
+    6 /* Const --------------------------------------------------------------------- */
+    7 // ...
+    8
+    9 // --- 삭제 ---
+   10 // 아래 enum 정의를 이 파일에서 삭제합니다.
+   11 /*
+   12 typedef enum
+   13 {
+   14     BAT_LVL_0, // 0칸 (Blink)
+   15     BAT_LVL_1, // 1칸
+   16     BAT_LVL_2, // 2칸
+   17     BAT_LVL_3, // 3칸
+   18 } Battery_Level_t;
+   19 */
+
+  2. `IDDD_Input_Interface.h` 에 `Battery_Level_t` 정의 추가
+
+    1 // IDDD_Input_Interface.h
+    2
+    3 /* Define to prevent recursive inclusion -------------------------------------*/
+    4 #ifndef __IDDD_INPUT_IF_H__
+    5 #define __IDDD_INPUT_IF_H__
+    6
+    7 /* Includes ------------------------------------------------------------------*/
+    8 #include "main.h"
+    9
+   10 //------------------------------------------
+   11 typedef enum
+   12 {
+   13   cmdINPUT_BUTTON= 0,
+   14   cmdINPUT_CODECHIP,
+   15   cmdINPUT_CASSTTE,
+   16   cmdINPUT_BAT_LVL,
+   17
+   18   cmdINPUT_MAX
+   19 }Input_Cmd_t;
+   20
+   21 // --- 추가 ---
+   22 // 배터리 레벨 상태 정의
+   23 typedef enum
+   24 {
+   25     BAT_LVL_0, // 0칸 (Blink)
+   26     BAT_LVL_1, // 1칸
+   27     BAT_LVL_2, // 2칸
+   28     BAT_LVL_3, // 3칸
+   29 } Battery_Level_t;
+   30
+   31
+   32 typedef struct
+   33 {
+   34   uint32_t dwCmd;
+   35   uint32_t dwData[4];
+   36 }InputCmd_t;
+   37
+   38 // ... (이하 생략) ...
+   39
+   40 #endif /* __IDDD_INPUT_IF_H__ */
+
+  이렇게 수정하면, Input_App과 SystemControl_Task가 모두 IDDD_Input_Interface.h를 참조하여 Battery_Level_t라는 공통된
+  약속(enum)을 공유하게 됩니다. 이는 모듈 간의 결합도를 낮추고 코드의 명확성을 높이는 매우 중요한 설계 개선입니다.
+
+  정확한 지적에 다시 한번 감사드립니다.
+
+╭────────────────────────────────────────────────────────────────╮
+│  > 3.3V 이하 일때 강제로 끄고 싶은데 그러면 어떻게 해야 하지?  │
+╰────────────────────────────────────────────────────────────────╯
+
+✦ 네, 3.3V 이하에서 강제로 전원을 끄는 것은 배터리의 과방전을 막고 시스템을 보호하기 위한 필수 기능입니다.
+
+  이 기능은 Input_App이 감지하고, SystemControl_Task가 실행하는 구조로 구현해야 합니다. 아래에 구체적인 방법을 단계별로
+  제시하고 설명해 드리겠습니다.
+
+  1단계: 인터페이스에 '강제 종료' 명령 추가
+
+  먼저, Input_App이 SystemControl_Task에게 "지금 당장 강제 종료해!" 라고 알릴 수 있는 새로운 명령을 약속(정의)해야
+  합니다.
+
+  `IDDD_Input_Interface.h` 파일 수정
+
+    1 // IDDD_Input_Interface.h
+    2
+    3 typedef enum
+    4 {
+    5   cmdINPUT_BUTTON= 0,
+    6   cmdINPUT_CODECHIP,
+    7   cmdINPUT_CASSTTE,
+    8   cmdINPUT_BAT_LVL,
+    9   // --- 추가 ---
+   10   cmdINPUT_FORCE_SHUTDOWN, // 강제 종료 명령
+   11
+   12   cmdINPUT_MAX
+   13 } Input_Cmd_t;
+   14
+   15 // ... 나머지 코드는 동일 ...
+
+  2단계: Input_App에서 강제 종료 전압 감지 및 명령 전송
+
+  Input_App이 주기적으로 배터리 전압을 확인하다가, 3.3V에 해당하는 ADC 값 이하로 떨어지는 것을 감지하면 위에서 정의한
+  cmdINPUT_FORCE_SHUTDOWN 명령을 SystemControl_Task로 보냅니다.
+
+  `IDDD_Input_App.c` 파일 수정
+
+   1. 강제 종료 전압 기준(ADC 값) 정의 추가
+       * 3.3V는 ADC 기준 전압(3.3V)의 정확히 절반이므로, ADC 값은 12비트 최대값(4095)의 절반인 2048이 됩니다.
+
+   1     // IDDD_Input_App.c 상단 define 영역에 추가
+   2
+   3     // 배터리 강제 종료 ADC 값 정의 (3.3V 기준)
+   4     #define IDDD_BAT_FORCE_SHUTDOWN_VOLT      2048
+
+   2. `Battery_Level_Run` 함수 로직 수정
+       * 함수가 시작될 때, 다른 레벨을 확인하기 전에 강제 종료 전압부터 가장 먼저 확인하도록 로직을 추가합니다.
+
+    1     // IDDD_Input_App.c
+    2
+    3     int32_t Battery_Level_Run(void)
+    4     {
+    5         int32_t dwCheck = 0;
+    6         uint32_t adc_value = 0;
+    7         Battery_Level_t current_level;
+    8         static Battery_Level_t last_sent_level = 0xFF;
+    9
+   10         dwCheck = IDDD_ADC_Manager_Read_Polling(ADC_MAN_CH_BAT, &adc_value);
+   11         if (dwCheck != 0) return dwCheck;
+   12
+   13         // --- 추가된 로직 ---
+   14         // 1. 강제 종료 전압을 최우선으로 확인합니다.
+   15         if (adc_value < IDDD_BAT_FORCE_SHUTDOWN_VOLT)
+   16         {
+   17             InputCmd_t local_cmd;
+   18             local_cmd.dwCmd = cmdINPUT_FORCE_SHUTDOWN;
+   19             // 이 명령은 데이터가 필요 없습니다.
+   20             local_cmd.dwData[0] = 0;
+   21
+   22             // SystemControl_Task로 강제 종료 명령을 즉시 전송합니다.
+   23             IDDD_InputCmd_Send(&local_cmd, 0);
+   24
+   25             // 강제 종료 명령을 보냈으므로, 더 이상 다른 레벨 체크는 무의미합니다.
+   26             // 즉시 함수를 종료합니다.
+   27             return 0;
+   28         }
+   29         // --- 로직 추가 끝 ---
+   30
+   31
+   32         // 2. (강제 종료 전압 이상일 경우에만) 정상적인 배터리 레벨을 판단합니다.
+   33         if (adc_value >= IDDD_BAT_3_VOLT)       current_level = BAT_LVL_3;
+   34         else if (adc_value >= IDDD_BAT_2_VOLT)  current_level = BAT_LVL_2;
+   35         else if (adc_value >= IDDD_BAT_1_VOLT)  current_level = BAT_LVL_1;
+   36         else                                  current_level = BAT_LVL_0;
+   37
+   38         // 3. 레벨 변경 시에만 이벤트를 전송합니다.
+   39         if (last_sent_level != current_level)
+   40         {
+   41             // ... (기존과 동일한 레벨 변경 이벤트 전송 로직) ...
+   42         }
+   43
+   44         return dwCheck;
+   45     }
+
+  3단계: SystemControl_Task에서 강제 종료 명령 수신 및 처리
+
+  이제 SystemControl_Task는 Input_App으로부터 cmdINPUT_FORCE_SHUTDOWN 명령을 받을 수 있습니다. 이 명령을 받으면 실제
+  전원 차단 로직을 실행해야 합니다.
+
+  `SystemControl_Task` 구현 (예시)
+
+    1 // SystemControl_Task.c (가상의 파일)
+    2
+    3 void SystemControl_Task(void *params)
+    4 {
+    5     InputCmd_t received_cmd;
+    6
+    7     for(;;)
+    8     {
+    9         // Input_App으로부터 메시지를 수신합니다.
+   10         if (IDDD_InputCmd_Get(&received_cmd, portMAX_DELAY) == 0)
+   11         {
+   12             // 수신된 명령에 따라 동작을 분기합니다.
+   13             switch (received_cmd.dwCmd)
+   14             {
+   15                 case cmdINPUT_BUTTON:
+   16                     // 버튼 처리 로직...
+   17                     break;
+   18
+   19                 case cmdINPUT_BAT_LVL:
+   20                     // 배터리 레벨 변경에 따른 디스플레이 업데이트 등...
+   21                     break;
+   22
+   23                 // --- 추가 ---
+   24                 case cmdINPUT_FORCE_SHUTDOWN:
+   25                     // 강제 종료 명령 수신!
+   26                     // 여기에 시스템을 안전하게 종료하는 코드를 구현합니다.
+   27                     // 예:
+   28                     // 1. 모든 LED 끄기
+   29                     // 2. 진행 중인 작업 중단 및 데이터 저장
+   30                     // 3. 주변 장치(Peripheral) 전원 차단
+   31                     // 4. 전원 Latch를 제어하는 GPIO를 조작하여 시스템 전원 완전 차단
+   32                     Power_Latch_Off();
+   33                     break;
+   34                 // --- 추가 끝 ---
+   35
+   36                 default:
+   37                     break;
+   38             }
+   39         }
+   40     }
+   41 }
+
+  전체 동작 설명
+
+   1. Input_Task는 20ms마다 Battery_Level_Run 함수를 실행합니다.
+   2. Battery_Level_Run은 ADC 값을 읽어, 가장 먼저 3.3V 기준값(2048)보다 낮은지 확인합니다.
+   3. 만약 전압이 기준보다 낮으면, Input_Task는 cmdINPUT_FORCE_SHUTDOWN 명령을 큐에 넣고 자신의 역할(감시 및 보고)을
+      마칩니다.
+   4. SystemControl_Task는 큐에서 cmdINPUT_FORCE_SHUTDOWN 명령을 받습니다.
+   5. SystemControl_Task는 이 명령을 해석하고, 시스템의 '총책임자'로서 모든 정리 절차를 수행한 뒤, 최종적으로 전원
+      래치(Power Latch)를 풀어 시스템의 전원을 물리적으로 차단합니다.
+  
+  ✦ 네, 수정하신 IDDD_Input_App 폴더의 코드를 모두 검토했습니다.
+
+  결론부터 말씀드리면, 아주 잘 수정하셨습니다. 제가 제안해 드린 강제 종료 로직이 정확하게 구현되었습니다.
+
+  검토 결과
+
+   1. 강제 종료 로직 (성공):
+       * Battery_Level_Run 함수에서 가장 먼저 배터리 전압이 강제 종료 기준(IDDD_BAT_FORCE_SHUTDOWN_VOLT)보다 낮은지
+         확인하는 로직이 올바르게 추가되었습니다.
+       * 기준치 이하일 경우, cmdINPUT_FORCE_SHUTDOWN 명령을 생성하여 SystemControl_Task로 전송하고, 즉시 함수를 종료하도록
+         구현되었습니다. 이는 매우 정확하고 효율적인 방식입니다.
+
+   2. 상태 관리 로직 개선 (성공):
+       * static Battery_Level_t last_sent_level의 초기값을 BAT_LVL_MAX로 설정하셨네요. 이렇게 하면 시스템 부팅 후 첫 번째
+         배터리 상태를 항상 SystemControl_Task에 보고하게 되므로, 초기 상태 동기화에 도움이 되는 좋은 개선입니다.
+
+   3. 코드 호출 구조 (성공):
+       * IDDD_Input_Task에서 Battery_Level_Run을 주기적으로 호출하고, 반환 값을 체크하여 에러 처리를 하는 부분까지
+         완벽하게 구현되었습니다.
+
+  최종 의견
+
+  사소한 정리 제안 1개 외에는 더 이상 수정할 부분이 없는 훌륭한 코드입니다.
+
+   * `IDDD_Input_App.h` 파일의 헤더 가드(Header Guard)
+       * 현재 #ifndef __IDDD_RUN_CMD_APP_H__ 로 되어있는데, 파일 이름과 일치하도록 #ifndef __IDDD_INPUT_APP_H__ 로
+         수정하시면 나중에 다른 파일을 추가할 때 발생할 수 있는 미세한 버그를 예방할 수 있습니다. (기능에는 영향을 주지
+         않는 정리 차원의 제안입니다.)
+
+  수고하셨습니다. 이제 SystemControl_Task에서 cmdINPUT_FORCE_SHUTDOWN 명령을 받아 실제 전원을 차단하는 로직만
+  구현하시면, 배터리 보호 기능이 완벽하게 동작할 것입니다.
+
+

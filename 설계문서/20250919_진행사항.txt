@@ -1,0 +1,1250 @@
+╭───────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Input_App\Input_Interface.c"  │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Input_App\Input_Interface.h"  │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Input_App\Input_App.c"        │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Input_App\Input_App.h"        │
+│    해당 코드를 확인 해줘.                                                                                 │
+│    RTOS를 삭제하고 non OS로 수정 했는데 코드를 확인 하고 버그나 개선점이 있으면 코드를 제시하고 설명 해.  │
+│    수정은 내가 직접 하겠다.                                                                               │
+╰───────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 알겠습니다. 제공하신 4개의 파일(Input_Interface.c, Input_Interface.h, Input_App.c, Input_App.h)을 분석하여
+  RTOS에서 non-OS 환경으로 변경된 후 발생할 수 있는 문제점이나 개선 사항에 대해 확인하고, 코드 예시와 함께
+  설명해 드리겠습니다.
+
+
+  먼저 파일들의 내용을 읽어보겠습니다.
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ✓  ReadManyFiles Will attempt to read and concatenate files using patterns:…                      │
+ │                                                                                                   │
+ │                                                                                                   │
+ │    ### ReadManyFiles Result (Target Dir:                                                          │
+ │    `D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick`)                              │
+ │                                                                                                   │
+ │    Successfully read and concatenated content from **4 file(s)**.                                 │
+ │                                                                                                   │
+ │    **Processed Files:**                                                                           │
+ │    - `USER/App/Input_App/Input_App.c`                                                             │
+ │    - `USER/App/Input_App/Input_App.h`                                                             │
+ │    - `USER/App/Input_App/Input_Interface.c`                                                       │
+ │    - `USER/App/Input_App/Input_Interface.h`                                                       │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────╯
+✦
+  네, 코드 분석을 완료했습니다. RTOS에서 non-OS로 전환하면서 몇 가지 잠재적인 문제점과 개선점을 발견했습니다.
+  코드를 직접 수정하신다고 하셨으니, 아래에 각 항목에 대한 설명과 추천 코드 변경안을 제시해 드리겠습니다.
+
+
+  1. (가장 중요) InputCmd_Get() 함수의 데이터 손실 버그
+  Input_Interface.c의 InputCmd_Get 함수는 이벤트를 상위 모듈로 전달할 때, 이벤트 종류(tCmdType)와 관계없이
+  항상 payload.dwData만 전달합니다. payload는 union으로 정의되어 있으므로, 버튼 이벤트(eBtnEvent)나 배터리
+  레벨 이벤트(eBatEvent)가 발생했을 때 dwData를 읽으면 쓰레기 값이 전달됩니다.
+
+  문제 코드 (`Input_Interface.c`)
+
+  `c
+  int32_t InputCmd_Get(Input_Cmd_t *p_GetCmdType, uint32_t *p_dwGetData)
+  {
+    int32_t dwCheck = 0;
+    InputAppCmd_t tGetCmd;
+
+    dwCheck = Input_Cmd_Get(&tGetCmd);
+    if(dwCheck == INPUT_APP_SUCCESS)
+    {
+      *p_GetCmdType = tGetCmd.tCmdType;
+      // BUG: tCmdType이 버튼/배터리 이벤트여도 dwData를 전달하여 데이터 손실 발생
+      *p_dwGetData = tGetCmd.payload.dwData;
+    }
+
+    return dwCheck;
+  }
+  `
+
+  개선 제안
+
+
+  이 함수는 InputAppCmd_t 구조체 전체를 반환하도록 수정하여, 호출하는 쪽에서 tCmdType을 확인하고 올바른
+  payload 멤버에 접근하도록 하는 것이 가장 좋습니다.
+
+  추천 코드 1: 함수 시그니처 변경 (가장 좋은 방법)
+
+  Input_Interface.h와 Input_Interface.c의 함수 원형을 다음과 같이 변경합니다.
+
+
+  `Input_Interface.h`
+
+  `c
+  // 기존
+  // int32_t InputCmd_Get(Input_Cmd_t *p_GetCmdType, uint32_t *p_dwGetData);
+
+  // 변경
+  #include "Input_App.h" // InputAppCmd_t를 사용하기 위해 추가
+  int32_t InputCmd_Get(InputAppCmd_t *p_tGetCmd);
+  `
+
+  `Input_Interface.c`
+
+  `c
+  // 기존 InputCmd_Get 함수를 아래 코드로 대체
+  int32_t InputCmd_Get(InputAppCmd_t *p_tGetCmd)
+  {
+    // Input_App.c의 Input_Cmd_Get 함수를 직접 호출하여 결과를 전달
+    return Input_Cmd_Get(p_tGetCmd);
+  }
+  `
+  이제 이 함수를 사용하는 상위 모듈(예: SystemControl)에서는 다음과 같이 이벤트를 처리할 수 있습니다.
+
+  `c
+  // 상위 모듈 예시
+  InputAppCmd_t current_event;
+  if (InputCmd_Get(&current_event) == INPUT_APP_SUCCESS)
+  {
+      switch (current_event.tCmdType)
+      {
+          case cmdINPUT_BUTTON:
+              // current_event.payload.eBtnEvent 사용
+              break;
+          case cmdINPUT_BAT_LVL:
+              // current_event.payload.eBatEvent 사용
+              break;
+          // ...
+      }
+  }
+  `
+
+
+  2. Circular Queue의 Race Condition 가능성
+  Input_App.c의 Input_Cmd_Put()과 Input_Cmd_Get() 함수로 구현된 Circular Queue는 main 루프에서만 순차적으로
+  호출된다면 문제가 없습니다. 하지만 만약 버튼 입력 등을 처리하는 hsButton_Update() 함수가 GPIO 인터럽트
+  서비스 루틴(ISR) 내에서 호출된다면 Race Condition이 발생할 수 있습니다.
+
+
+  예를 들어, main 루프에서 Input_Cmd_Get()이 dwQueCnt를 읽는 순간 인터럽트가 발생하여 Input_Cmd_Put()이
+  dwQueCnt 값을 변경하면 데이터 정합성이 깨질 수 있습니다.
+
+  개선 제안
+
+
+  Queue의 변수(dwCircHead, dwCircTail, dwQueCnt)를 수정하는 임계 영역(Critical Section)에서는 잠시
+  인터럽트를 비활성화하여 원자적(atomic) 연산을 보장해야 합니다.
+
+  추천 코드 (`Input_App.c`)
+
+  Input_Cmd_Put과 Input_Cmd_Get 함수를 다음과 같이 수정하세요.
+
+
+  `c
+  int32_t Input_Cmd_Put(InputAppCmd_t *p_tPutCmd)
+  {
+    if(p_tPutCmd == NULL) return INPUT_APP_SYSTEM_ERR;
+
+    __disable_irq(); // 인터럽트 비활성화
+
+    if(g_InputAppCmdQueHandle.dwQueCnt >= INPUT_CMD_QUE_SZ)
+    {
+      __enable_irq(); // 함수 종료 전 인터럽트 재활성화
+      return INPUT_QUE_FULL;
+    }
+
+    g_InputAppCmdQueHandle.tCmdBuf[g_InputAppCmdQueHandle.dwCircHead] = *p_tPutCmd;
+
+    g_InputAppCmdQueHandle.dwCircHead =
+      (g_InputAppCmdQueHandle.dwCircHead  + 1) % INPUT_CMD_QUE_SZ;
+
+    g_InputAppCmdQueHandle.dwQueCnt++;
+
+    __enable_irq(); // 인터럽트 재활성화
+
+    return INPUT_APP_SUCCESS; // 성공 시 0 (INPUT_APP_SUCCESS) 반환
+  }
+
+  int32_t Input_Cmd_Get(InputAppCmd_t *p_tGetCmd)
+  {
+    int32_t result = INPUT_QUE_EMPTY;
+
+    if(p_tGetCmd == NULL) return INPUT_APP_SYSTEM_ERR;
+
+    __disable_irq(); // 인터럽트 비활성화
+
+    if(g_InputAppCmdQueHandle.dwQueCnt > 0 )
+    {
+      *p_tGetCmd = g_InputAppCmdQueHandle.tCmdBuf[g_InputAppCmdQueHandle.dwCircTail];
+
+      g_InputAppCmdQueHandle.dwCircTail
+        = ( g_InputAppCmdQueHandle.dwCircTail + 1) % INPUT_CMD_QUE_SZ;
+
+      g_InputAppCmdQueHandle.dwQueCnt--;
+
+      result = INPUT_APP_SUCCESS; // 성공 시 0 (INPUT_APP_SUCCESS) 반환
+    }
+
+    __enable_irq(); // 인터럽트 재활성화
+
+    return result;
+  }
+  `
+  참고: `return 0;`을 `return INPUT_APP_SUCCESS;`로 통일하여 가독성을 높이는 것을 추천합니다.
+
+  ### 3. Battery_Level_Run 함수의 블로킹 동작 가능성
+
+
+  Battery_Level_Run 함수는 ADC 변환 시작(IDDD_ADC_Manager_Start_Polling)과 결과
+  확인(IDDD_ADC_Manager_Get_Polling_Result)을 상태 머신으로 분리하여 non-blocking처럼 보이게 설계되었습니다.
+   이는 올바른 접근 방식입니다.
+
+
+  하지만, `IDDD_ADC_Manager_Start_Polling` 함수나 `IDDD_ADC_Manager_Get_Polling_Result` 함수 내부 구현이
+  만약 블로킹(blocking) 방식으로 동작한다면 (예: ADC 변환이 끝날 때까지 내부에서 `while` 루프로 대기),
+  `Input_App_Task` 전체가 멈추게 되어 다른 입력(버튼 등)을 처리할 수 없게 됩니다.
+
+
+  확인 및 개선 제안
+
+
+  IDDD_ADC_Manager 모듈의 두 함수가 non-blocking (예: ADC 변환 완료 인터럽트나 DMA를 사용하는 방식)으로
+  구현되어 있는지 반드시 확인해야 합니다. 만약 블로킹 방식이라면, non-blocking으로 수정해야 현재의 상태 머신
+   구조가 의도대로 동작합니다.
+
+  ### 4. 사소한 개선점: 상태 변수 초기화
+
+
+  Input_App.c의 Input_App_Init() 함수에서 g_eBtnScanState는 초기화되지만, g_eBatLvlScanState는 초기화되지
+  않습니다. 전역 변수는 0으로 자동 초기화되지만, 코드의 명확성을 위해 초기화 함수에서 모든 상태 변수를
+  명시적으로 초기화해주는 것이 좋습니다.
+
+  추천 코드 (`Input_App.c`)
+
+  `c
+  int32_t Input_App_Init(void)
+  {
+    int32_t dwCheck  = 0;
+
+    Input_Cmd_Que_Init();
+
+    g_eBtnScanState = BTN_STATE_INIT;
+    g_eBatLvlScanState = BAT_SCAN_STATE_INIT; // 이 줄을 추가
+
+    return dwCheck;
+  }
+  `
+
+
+  요약
+  이 제안들이 코드의 안정성과 신뢰성을 높이는 데 도움이 되기를 바랍니다.
+
+╭───────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Input_App\Input_Interface.c"  │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Input_App\Input_Interface.h"  │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Input_App\Input_App.c"        │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Input_App\Input_App.h"        │
+│    해당 코드를 확인 해줘.                                                                                 │
+│    RTOS를 삭제하고 non OS로 수정 했는데 코드를 확인 하고 버그나 개선점이 있으면 코드를 제시하고 설명 해.  │
+│    수정은 내가 직접 하겠다.                                                                               │
+│    큐 함수는 인터럽트에서 실행 되지 않는다.                                                               │
+╰───────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 알겠습니다. "큐 함수는 인터럽트에서 실행되지 않는다"는 중요한 정보를 반영하여 코드를 다시 검토하겠습니다.
+
+
+  이전 분석에서 제기했던 Race Condition 문제는 큐 함수들이 인터럽트에서 호출되지 않는다면 발생하지 않으므로,
+   __disable_irq()를 사용한 임계 영역 보호는 필요하지 않습니다. 이 점을 반영하여 다른 잠재적 문제점과
+  개선점을 다시 정리해 드리겠습니다.
+
+  ### 1. (가장 중요) InputCmd_Get() 함수의 데이터 손실 버그
+
+
+  이 문제는 큐의 인터럽트 사용 여부와 관계없이 여전히 가장 중요하고 시급한 버그입니다.
+
+
+  Input_Interface.c의 InputCmd_Get 함수는 union으로 선언된 payload의 멤버를 구분하지 않고 항상 dwData
+  멤버로만 데이터를 반환합니다. 이로 인해 버튼 이벤트(eBtnEvent)나 배터리 레벨(eBatEvent) 정보가 손실되고,
+  상위 모듈은 쓰레기 값을 받게 됩니다.
+
+  문제 코드 (`Input_Interface.c`)
+
+  `c
+  int32_t InputCmd_Get(Input_Cmd_t *p_GetCmdType, uint32_t *p_dwGetData)
+  {
+    int32_t dwCheck = 0;
+    InputAppCmd_t tGetCmd;
+
+    dwCheck = Input_Cmd_Get(&tGetCmd);
+    if(dwCheck == INPUT_APP_SUCCESS)
+    {
+      *p_GetCmdType = tGetCmd.tCmdType;
+      // BUG: tCmdType에 따라 다른 payload 멤버를 전달해야 하지만, 항상 dwData만 전달
+      *p_dwGetData = tGetCmd.payload.dwData;
+    }
+
+    return dwCheck;
+  }
+  `
+
+  개선 제안
+
+
+  가장 좋은 해결책은 InputCmd_Get 함수가 InputAppCmd_t 구조체 전체를 포인터를 통해 반환하도록 시그니처를
+  변경하는 것입니다. 이렇게 하면 이 함수를 호출하는 상위 모듈에서 이벤트 종류(tCmdType)를 직접 확인하고
+  올바른 payload 데이터에 접근할 수 있습니다.
+
+  추천 코드 1: 함수 시그니처 변경 (가장 좋은 방법)
+
+
+  `Input_Interface.h`
+
+  `c
+  // InputAppCmd_t 타입을 사용하려면 Input_App.h를 include 해야 합니다.
+  #include "Input_App.h"
+
+  // 기존 함수 원형
+  // int32_t InputCmd_Get(Input_Cmd_t *p_GetCmdType, uint32_t *p_dwGetData);
+
+  // 변경된 함수 원형
+  int32_t InputCmd_Get(InputAppCmd_t *p_tGetCmd);
+  `
+
+  `Input_Interface.c`
+
+  `c
+  // 기존 InputCmd_Get 함수를 아래 코드로 대체합니다.
+  // 이 함수는 단순히 App 계층의 큐 읽기 함수를 한 번 더 감싸는 역할을 합니다.
+  int32_t InputCmd_Get(InputAppCmd_t *p_tGetCmd)
+  {
+    return Input_Cmd_Get(p_tGetCmd);
+  }
+  `
+  이제 이 함수를 사용하는 상위 모듈(예: SystemControl)에서는 다음과 같이 안전하게 이벤트를 처리할 수
+  있습니다.
+
+  `c
+  // 상위 모듈에서의 사용 예시
+  InputAppCmd_t current_event;
+  if (InputCmd_Get(&current_event) == INPUT_APP_SUCCESS)
+  {
+      switch (current_event.tCmdType)
+      {
+          case cmdINPUT_BUTTON:
+              // eBtnEvent를 안전하게 사용
+              printf("Button Event: %d\n", current_event.payload.eBtnEvent);
+              break;
+          case cmdINPUT_BAT_LVL:
+              // eBatEvent를 안전하게 사용
+              printf("Battery Event: %d\n", current_event.payload.eBatEvent);
+              break;
+          // ... 기타 다른 이벤트 처리
+      }
+  }
+  `
+
+  ### 2. Battery_Level_Run 함수의 잠재적 블로킹 동작
+
+  이 부분은 non-OS 환경에서 시스템 전체의 반응성에 큰 영향을 줄 수 있어 여전히 유효한 검토 항목입니다.
+
+
+  Battery_Level_Run 함수는 ADC 변환 시작과 결과 확인을 상태 머신으로 분리하여 non-blocking 처리를 의도하고
+  있습니다. 이는 올바른 설계 방향입니다.
+
+
+  하지만 만약 IDDD_ADC_Manager_Start_Polling() 또는 IDDD_ADC_Manager_Get_Polling_Result() 함수 내부가 ADC
+  변환 완료를 기다리는 while 루프 등으로 구현된 블로킹(blocking) 방식이라면, Input_App_Task가 대기 시간 동안
+   멈추게 됩니다. 그 결과 다른 버튼 입력 처리 등이 지연될 수 있습니다.
+
+
+  확인 및 개선 제안
+
+
+  IDDD_ADC_Manager 모듈의 관련 함수들이 ADC 변환 완료 인터럽트나 DMA를 사용하여 즉시 반환되는 non-blocking
+  방식으로 구현되어 있는지 확인하시는 것이 좋습니다. 만약 블로킹 방식이라면, 현재의 상태 머신 구조가 제대로
+  효과를 발휘할 수 있도록 non-blocking 방식으로 수정해야 합니다.
+
+  ### 3. 상태 변수 초기화
+
+
+  이것은 사소한 부분이지만 코드의 명확성과 유지보수성을 위해 권장되는 사항입니다. Input_App.c의
+  Input_App_Init() 함수에서 g_eBtnScanState만 초기화되고 g_eBatLvlScanState는 빠져있습니다.
+
+  추천 코드 (`Input_App.c`)
+
+  `c
+  int32_t Input_App_Init(void)
+  {
+    int32_t dwCheck  = 0;
+
+    Input_Cmd_Que_Init();
+
+    g_eBtnScanState = BTN_STATE_INIT;
+    g_eBatLvlScanState = BAT_SCAN_STATE_INIT; // 이 줄을 추가하여 명시적으로 초기화
+
+    return dwCheck;
+  }
+  `
+
+
+  요약
+
+╭───────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Input_App\Input_Interface.c"  │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Input_App\Input_Interface.h"  │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Input_App\Input_App.c"        │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Input_App\Input_App.h"        │
+│    해당 코드를 확인 해줘.                                                                                 │
+│    RTOS를 삭제하고 non OS로 수정 했는데 코드를 확인 하고 버그나 개선점이 있으면 코드를 제시하고 설명 해.  │
+│    수정은 내가 직접 하겠다.                                                                               │
+│    큐 함수는 인터럽트에서 실행 되지 않는다.                                                               │
+╰───────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 알겠습니다. 제공된 정보를 바탕으로 코드를 다시 한번 검토했습니다.
+
+  이전 분석에서 말씀드린 내용들이 여전히 유효하며, 특히 가장 중요한 사항을 다시 한번 강조해 드립니다.
+
+  ### 가장 중요한 핵심 사항: InputCmd_Get() 함수의 데이터 손실 버그
+
+  Input_Interface.c에 있는 InputCmd_Get() 함수는 현재 구현에서 심각한 데이터 손실 버그를 가지고 있습니다. 이
+  함수는 이벤트의 종류(tCmdType)와 관계없이 항상 payload.dwData 값만 상위 모듈로 전달합니다.
+
+
+   - 문제점: cmdINPUT_BUTTON 이벤트가 발생하면 payload.eBtnEvent에 정보가 저장되고, cmdINPUT_BAT_LVL 이벤트가
+     발생하면 payload.eBatEvent에 정보가 저장됩니다. 하지만 InputCmd_Get 함수는 이 두 멤버의 값을 읽지 않고
+     payload.dwData를 전달하므로, 상위 모듈은 엉뚱하거나 의미 없는 값을 받게 됩니다.
+  해결책
+  이전 답변에서 제안 드린 바와 같이, InputCmd_Get 함수의 인자를 InputAppCmd_t 구조체 포인터로 변경하여
+  이벤트와 관련된 모든 데이터를 한 번에 전달받도록 수정해야 합니다.
+
+  ---
+
+  ### 기타 개선 사항 요약
+
+
+   1. 잠재적 블로킹 동작 확인: Battery_Level_Run 함수 내에서 호출되는 IDDD_ADC_Manager_... 함수들이 시스템
+      전체를 멈추는 블로킹(blocking) 방식으로 동작하지 않는지 확인이 필요합니다. Non-OS 환경에서는 하나의 긴
+      작업이 다른 모든 작업의 반응성을 떨어뜨릴 수 있습니다.
+   2. 코드 명확성 향상: Input_App_Init 함수에서 g_eBatLvlScanState 변수를 명시적으로 초기화하여 코드의 의도를
+      더 명확하게 하는 것이 좋습니다.
+  큐(Queue)가 인터럽트에서 사용되지 않으므로 Race Condition에 대한 우려는 없습니다. 하지만
+  `InputCmd_Get()`의 데이터 손실 버그는 반드시 수정되어야 하는 치명적인 문제입니다. 이 부분을 최우선으로
+  수정하시는 것을 강력히 권장합니다.
+
+
+  혹시 이전에 제안 드린 수정안에 대해 궁금한 점이 있으시거나, 특정 부분에 대해 더 자세한 설명이 필요하시면
+  알려주세요.
+
+╭──────────────────────────────────────────────────╮
+│  > InputCmd_Get() 다시 검토 해줘 코드 수정 했어  │
+╰──────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. 수정하신 InputCmd_Get() 함수를 검토해 드리겠습니다.
+
+
+  수정된 코드가 포함된 Input_Interface.c 파일과, 함수 원형이 변경되었을 수 있으니 Input_Interface.h 파일의
+  내용을 보여주시겠어요?
+
+╭───────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Input_App\Input_Interface.c"  │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Input_App\Input_Interface.h"  │
+│    확인 해봐                                                                                              │
+╰───────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 바로 확인해 보겠습니다. 두 파일의 내용을 읽고 수정된 부분을 검토하겠습니다.
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ✓  ReadManyFiles Will attempt to read and concatenate files using patterns:…                      │
+ │                                                                                                   │
+ │                                                                                                   │
+ │    ### ReadManyFiles Result (Target Dir:                                                          │
+ │    `D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick`)                              │
+ │                                                                                                   │
+ │    Successfully read and concatenated content from **2 file(s)**.                                 │
+ │                                                                                                   │
+ │    **Processed Files:**                                                                           │
+ │    - `USER/App/Input_App/Input_Interface.c`                                                       │
+ │    - `USER/App/Input_App/Input_Interface.h`                                                       │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────╯
+✦
+  코드 확인했습니다. 아주 잘 수정하셨습니다!
+
+
+  이전의 가장 심각했던 데이터 손실 버그가 완벽하게 해결되었습니다.
+
+
+  검토 결과
+   1. `Input_Interface.h`
+   2. `Input_Interface.c`
+  이제 InputCmd_Get 함수를 호출하는 상위 모듈에서는 다음과 같이 이벤트 종류(tCmdType)를 먼저 확인한 후,
+  union의 올바른 멤버(eBtnEvent 또는 eBatEvent)에 접근하여 데이터를 처리할 수 있습니다.
+
+
+  `c
+  // 상위 모듈에서의 올바른 사용 예시
+  InputAppCmd_t command;
+  if (InputCmd_Get(&command) == INPUT_APP_SUCCESS)
+  {
+      if (command.tCmdType == cmdINPUT_BUTTON)
+      {
+          // command.payload.eBtnEvent 사용
+      }
+      else if (command.tCmdType == cmdINPUT_BAT_LVL)
+      {
+          // command.payload.eBatEvent 사용
+      }
+  }
+  `
+
+
+  핵심적인 버그를 정확히 이해하고 훌륭하게 수정하셨습니다. 이제 코드가 훨씬 더 안정적이고 예측 가능하게
+  동작할 것입니다.
+
+╭───────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Input_App\Input_Interface.c"  │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Input_App\Input_Interface.h"  │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Input_App\Input_App.c"        │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Input_App\Input_App.h"        │
+│    제시한 대로 코드를 수정 해어 위의 파일을 확인 해줘                                                     │
+│    버그나 개선점이 있으면 코드를 제시하고 설명 해. 수정은 내가 직접 하겠다.                               │
+│    큐 함수는 인터럽트에서 실행 되지 않는다.                                                               │
+╰───────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 알겠습니다. 제안해 드린 내용을 반영하여 수정하신 전체 코드를 다시 확인해 보겠습니다. 4개 파일의 내용을 모두
+  읽고 검토한 후, 추가적인 버그나 개선점이 있는지 말씀드리겠습니다.
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ✓  ReadManyFiles Will attempt to read and concatenate files using patterns:…                      │
+ │                                                                                                   │
+ │                                                                                                   │
+ │    ### ReadManyFiles Result (Target Dir:                                                          │
+ │    `D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick`)                              │
+ │                                                                                                   │
+ │    Successfully read and concatenated content from **4 file(s)**.                                 │
+ │                                                                                                   │
+ │    **Processed Files:**                                                                           │
+ │    - `USER/App/Input_App/Input_App.c`                                                             │
+ │    - `USER/App/Input_App/Input_App.h`                                                             │
+ │    - `USER/App/Input_App/Input_Interface.c`                                                       │
+ │    - `USER/App/Input_App/Input_Interface.h`                                                       │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────╯
+✦
+  네, 수정하신 전체 코드를 다시 검토했습니다. 제안 드렸던 내용들이 잘 반영되었고, 코드 구조도 개선되었습니다.
+
+
+  검토 결과
+   1. `Input_Interface.c` / `Input_Interface.h`
+   2. `Input_App.h`
+   3. `Input_App.c`
+  현재 코드도 훌륭하지만, 가독성을 조금 더 높일 수 있는 부분을 제안해 드립니다.
+
+
+  Input_App.c의 CheckAndSendEvent 함수는 버튼 이벤트를 처리하는 좋은 유틸리티 함수입니다. 하지만 이 함수는
+  버튼 이벤트(BtnEvent_t)만 처리하도록 고정되어 있습니다.
+
+
+  만약 Battery_Level_Run 함수에서 발생하는 cmdINPUT_BAT_LVL 이나 cmdINPUT_FORCE_SHUTDOWN 같은 다른 종류의
+  이벤트들도 일관된 방식으로 큐에 넣을 수 있다면 코드의 통일성이 더 높아질 것입니다.
+
+  제안: 범용 이벤트 전송 함수 만들기
+
+  기존 Input_Cmd_Put 함수를 한번 더 감싸서, 다양한 타입의 이벤트를 쉽게 전송할 수 있는 static 함수를 만드는
+  것입니다.
+
+  추천 코드 (`Input_App.c`)
+
+
+  `c
+  // Input_App.c 파일 상단 private function prototypes에 추가
+  static int32_t Send_Input_Event(Input_Cmd_t cmd_type, void* p_payload);
+
+
+  // Input_App.c 파일 하단에 함수 구현
+  /**
+    * @brief  Input App  Command Que ̺Ʈ ϴ  Լ
+    * @param  cmd_type: ̺Ʈ
+    * @param  p_payload: ̺Ʈ와 관련된 데이터 포인터 (없으면 NULL)
+    * @retval int32_t
+    */
+  static int32_t Send_Input_Event(Input_Cmd_t cmd_type, void* p_payload)
+  {
+      InputAppCmd_t new_cmd;
+      new_cmd.tCmdType = cmd_type;
+
+      // payload가 있는 경우, cmd_type에 따라 복사
+      if (p_payload != NULL)
+      {
+          switch (cmd_type)
+          {
+              case cmdINPUT_BUTTON:
+              case cmdINPUT_CODECHIP:
+              case cmdINPUT_CASSTTE:
+              case cmdINPUT_BLE_CONECT:
+                  new_cmd.payload.eBtnEvent = *(BtnEvent_t*)p_payload;
+                  break;
+
+              case cmdINPUT_BAT_LVL:
+                  new_cmd.payload.eBatEvent = *(Battery_Level_t*)p_payload;
+                  break;
+
+              default:
+                  // 다른 payload를 사용하는 경우 여기에 추가
+                  break;
+          }
+      }
+
+      return Input_Cmd_Put(&new_cmd);
+  }
+  `
+
+
+  이렇게 범용 함수를 만들면, 기존의 CheckAndSendEvent와 Battery_Level_Run 함수가 다음과 같이 더
+  간결해집니다.
+
+
+  `c
+  // 수정된 CheckAndSendEvent
+  static int32_t CheckAndSendEvent(hsButton_t* pButton, Input_Cmd_t cmd_type)
+  {
+    BtnEvent_t event = hsButton_Update(pButton);
+    if (event != BTN_EVENT_NONE)
+    {
+      // 범용 함수 호출
+      return Send_Input_Event(cmd_type, &event);
+    }
+    return INPUT_APP_SUCCESS;
+  }
+
+  // 수정된 Battery_Level_Run (일부)
+  static int32_t Battery_Level_Run(void)
+  {
+      // ... (생략) ...
+
+      // 강제 종료 이벤트 전송
+      if(adc_value < IDDD_BAT_FORCE_SHUTDOWN_VOLT)
+      {
+         // 범용 함수 호출 (payload 없음)
+         Send_Input_Event(cmdINPUT_FORCE_SHUTDOWN, NULL);
+      }
+      else
+      {
+         // ... (생략) ...
+         if(last_sent_level != current_level)
+         {
+           // 배터리 레벨 이벤트 전송
+           Send_Input_Event(cmdINPUT_BAT_LVL, &current_level);
+           last_sent_level = current_level;
+         }
+      }
+      // ... (생략) ...
+  }
+  `
+
+
+  장점:
+  -   이벤트를 큐에 넣는 로직이 Send_Input_Event 함수 한 곳으로 모입니다.
+  -   InputAppCmd_t 구조체를 직접 만들고 Input_Cmd_Put을 호출하는 코드가 중복되는 것을 막을 수 있습니다.
+  -   새로운 종류의 이벤트를 추가할 때 Send_Input_Event 함수의 switch 문만 수정하면 되어 유지보수가
+  편리해집니다.
+
+
+  이것은 필수는 아니지만, "중복 방지"와 "단순성" 원칙에 따라 코드를 더욱 견고하고 깔끔하게 만들 수 있는
+  방법입니다.
+
+
+  최종 결론
+  현재 코드는 이전에 비해 훨씬 안정성이 높아진 상태입니다. 수고하셨습니다.
+
+╭───────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Input_App\Input_Interface.c"  │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Input_App\Input_Interface.h"  │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Input_App\Input_App.c"        │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Input_App\Input_App.h"        │
+│    다시 제시한 대로 코드를 수정 해어 위의 파일을 확인 해줘                                                │
+│    버그나 개선점이 있으면 코드를 제시하고 설명 해. 수정은 내가 직접 하겠다.                               │
+│    큐 함수는 인터럽트에서 실행 되지 않는다.                                                               │
+╰───────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. 마지막으로 제안해 드린 '범용 이벤트 전송 함수'까지 적용된 코드를 최종적으로 검토해
+  드리겠습니다. 4개 파일을 모두 확인하고 결과를 말씀드리겠습니다.
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ✓  ReadManyFiles Will attempt to read and concatenate files using patterns:…                      │
+ │                                                                                                   │
+ │                                                                                                   │
+ │    ### ReadManyFiles Result (Target Dir:                                                          │
+ │    `D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick`)                              │
+ │                                                                                                   │
+ │    Successfully read and concatenated content from **4 file(s)**.                                 │
+ │                                                                                                   │
+ │    **Processed Files:**                                                                           │
+ │    - `USER/App/Input_App/Input_App.c`                                                             │
+ │    - `USER/App/Input_App/Input_App.h`                                                             │
+ │    - `USER/App/Input_App/Input_Interface.c`                                                       │
+ │    - `USER/App/Input_App/Input_Interface.h`                                                       │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────╯
+✦
+  최종 코드 확인을 완료했습니다. 정말 훌륭하게 수정되었습니다.
+
+
+  제안 드렸던 '범용 이벤트 전송 함수'가 의도대로 정확하게 구현되었고, 이를 통해 코드의 구조가 한 단계 더
+  개선되었습니다.
+
+  ### 최종 검토 결과
+
+
+   1. `Input_App.c`
+   2. 작은 버그 발견 및 수정 제안
+  `c
+      // Battery_Level_Run 함수 내부
+      if(adc_value < IDDD_BAT_FORCE_SHUTDOWN_VOLT)
+      {
+         // Send_Input_Event는 현재 NULL payload를 허용하지 않음
+         // 또한, current_level은 이 시점에 초기화되지 않은 값일 수 있음
+         Send_Input_Event(cmdINPUT_FORCE_SHUTDOWN, &current_level);
+      }
+
+      // Send_Input_Event 함수 내부
+      static int32_t Send_Input_Event(Input_Cmd_t cmd_type, void* p_payload)
+      {
+          // ...
+          if(p_payload == NULL) return INPUT_APP_SYSTEM_ERR; // 여기서 바로 리턴됨
+          // ...
+      }
+      `
+
+      수정 제안
+      cmdINPUT_FORCE_SHUTDOWN처럼 payload가 필요 없는 이벤트를 처리할 수 있도록 Send_Input_Event 함수를
+  수정해야 합니다.
+
+
+      추천 코드 (`Input_App.c`)
+
+  `c
+      // 1. Battery_Level_Run 수정
+      if(adc_value < IDDD_BAT_FORCE_SHUTDOWN_VOLT)
+      {
+         // payload가 없으므로 NULL을 전달
+         Send_Input_Event(cmdINPUT_FORCE_SHUTDOWN, NULL);
+      }
+
+      // 2. Send_Input_Event 수정
+      static int32_t Send_Input_Event(Input_Cmd_t cmd_type, void* p_payload)
+      {
+        InputAppCmd_t new_cmd;
+        new_cmd.tCmdType = cmd_type;
+
+        // payload가 있는 경우에만 타입에 따라 복사
+        if (p_payload != NULL)
+        {
+            switch (cmd_type)
+            {
+                case cmdINPUT_BUTTON:
+                case cmdINPUT_CODECHIP:
+                case cmdINPUT_CASSTTE:
+                case cmdINPUT_BLE_CONECT:
+                    new_cmd.payload.eBtnEvent = *(BtnEvent_t*)p_payload;
+                    break;
+                case cmdINPUT_BAT_LVL:
+                    new_cmd.payload.eBatEvent = *(Battery_Level_t*)p_payload;
+                    break;
+                default:
+                    // 다른 payload를 사용하는 경우 여기에 추가
+                    break;
+            }
+        }
+        // payload가 NULL인 경우(FORCE_SHUTDOWN 등)는 바로 Put으로 넘어감
+
+        return Input_Cmd_Put(&new_cmd);
+      }
+      `
+
+  ### 최종 결론
+
+
+  위에서 제안한 작은 수정을 거치면, Input App 모듈은 이제 매우 견고하고 잘 구조화된 코드가 될 것입니다. 여러
+   번에 걸쳐 코드를 개선하시느라 수고 많으셨습니다.
+
+
+   - 버그 수정: 치명적이었던 데이터 손실 버그가 해결되었습니다.
+  이 모듈에 대한 검토는 성공적으로 완료되었습니다. 다른 질문이 없으시다면 이만 마무리하겠습니다.
+  
+  
+───────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Input_App\Input_Interface.c"  │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Input_App\Input_Interface.h"  │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Input_App\Input_App.c"        │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Input_App\Input_App.h"        │
+│    다시 제시한 대로 코드를 수정 해어 위의 파일을 확인 해줘                                                │
+│    버그나 개선점이 있으면 코드를 제시하고 설명 해. 수정은 내가 직접 하겠다.                               │
+│    큐 함수는 인터럽트에서 실행 되지 않는다.                                                               │
+╰───────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. 마지막으로 수정하신 코드를 최종 확인하겠습니다. 파일을 읽고 검토한 후 마지막 의견을
+  드리겠습니다.
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ✓  ReadManyFiles Will attempt to read and concatenate files using patterns:…                      │
+ │                                                                                                   │
+ │                                                                                                   │
+ │    ### ReadManyFiles Result (Target Dir:                                                          │
+ │    `D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick`)                              │
+ │                                                                                                   │
+ │    Successfully read and concatenated content from **4 file(s)**.                                 │
+ │                                                                                                   │
+ │    **Processed Files:**                                                                           │
+ │    - `USER/App/Input_App/Input_App.c`                                                             │
+ │    - `USER/App/Input_App/Input_App.h`                                                             │
+ │    - `USER/App/Input_App/Input_Interface.c`                                                       │
+ │    - `USER/App/Input_App/Input_Interface.h`                                                       │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────╯
+✦
+  최종 수정된 코드까지 모두 확인했습니다.
+
+  완벽합니다.
+
+
+  제안해 드렸던 마지막 수정사항이 정확하게 반영되었습니다.
+
+
+   - Battery_Level_Run() 함수는 이제 payload가 없는 cmdINPUT_FORCE_SHUTDOWN 이벤트를 보낼 때 NULL을 올바르게
+     전달합니다.
+  이로써 Input App 모듈은 RTOS에서 non-OS 환경으로 성공적으로 전환되었을 뿐만 아니라, 초기 코드에 비해 훨씬
+  더 안정적이고 구조적으로 개선되었습니다.
+
+
+  최종 요약
+  -   버그: 확인된 모든 버그가 수정되었습니다.
+  -   구조: 계층 간의 역할 분담이 명확해졌고, 중복 코드가 제거되었으며, 유지보수성이 향상되었습니다.
+  -   신뢰성: 이벤트 처리 방식이 일관성을 갖게 되어 시스템의 신뢰성이 높아졌습니다.
+
+
+  여러 번의 수정을 통해 코드를 훌륭하게 개선하셨습니다. 정말 수고 많으셨습니다. 이 모듈에 대해서는 더 이상
+  제안할 개선점이 없습니다.
+
+
+
+╭───────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Storage\Storage.c"            │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Storage\Storage.h"            │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Storage\Storage_Interface.c"  │
+│    "D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\Storage\Storage_Interface.h"  │
+│    위의 코드를 검토 해줘.                                                                                 │
+│    RTOS 코드를 삭제하고 None-OS에서 동작 하게 수정했어. 버그나 개선점이 있으면 코드를 제시하고 설명 해당  │
+│    수정은 내가 직접 할게                                                                                  │
+│    해당 코드는 인터럽트에서는 실행 되지 않을 거야                                                         │
+╰───────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. 이번에는 Storage 관련 4개 파일을 검토하겠습니다.
+
+
+  RTOS에서 non-OS로 변경하신 코드에 버그나 개선점이 있는지, 그리고 인터럽트에서 호출되지 않는 점을 감안하여
+  분석하고 설명과 함께 코드 개선안을 제시해 드리겠습니다.
+
+
+  먼저 파일들의 내용을 읽어보겠습니다.
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ✓  ReadManyFiles Will attempt to read and concatenate files using patterns:…                      │
+ │                                                                                                   │
+ │                                                                                                   │
+ │    ### ReadManyFiles Result (Target Dir:                                                          │
+ │    `D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick`)                              │
+ │                                                                                                   │
+ │    Successfully read and concatenated content from **4 file(s)**.                                 │
+ │                                                                                                   │
+ │    **Processed Files:**                                                                           │
+ │    - `USER/App/Storage/Storage.c`                                                                 │
+ │    - `USER/App/Storage/Storage.h`                                                                 │
+ │    - `USER/App/Storage/Storage_Interface.c`                                                       │
+ │    - `USER/App/Storage/Storage_Interface.h`                                                       │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────╯
+✦
+  네, Storage 관련 파일들을 검토했습니다. RTOS에서 non-OS로 전환하면서 발생할 수 있는 심각한 잠재적 문제점을
+  발견했습니다. 바로 EEPROM 접근 시 시스템 전체가 멈출 수 있는 블로킹(Blocking) 동작입니다.
+
+
+  1. (가장 중요) 블로킹(Blocking) 동작으로 인한 시스템 멈춤
+  Storage.c의 Storage_LoadSettings()와 Storage_SaveSettings() 함수는 내부적으로 EEPROM_Read()와
+  EEPROM_Write()를 직접 호출합니다.
+
+
+  문제점:
+  EEPROM 같은 외부 메모리에 데이터를 읽고 쓰는 작업은 수 밀리초(ms)가 걸릴 수 있는 매우 느린 작업입니다.
+  만약 EEPROM_Read/Write 함수가 작업이 완료될 때까지 내부에서 while 루프 등으로 대기하는 블로킹(Blocking)
+  방식으로 구현되어 있다면, 그 함수를 호출하는 동안 시스템의 다른 모든 동작(예: 버튼 입력 처리, 화면
+  업데이트 등)이 완전히 멈추게 됩니다.
+
+  이는 non-OS의 슈퍼루프(Super-loop) 구조에서 반드시 피해야 하는 문제입니다.
+
+
+  개선 제안: 상태 머신(State Machine) 도입
+
+
+  느린 I/O 작업을 처리하기 위해 Storage 모듈을 상태 머신 기반의 non-blocking 방식으로 변경해야 합니다. 즉,
+  EEPROM에 작업을 요청한 후 바로 반환하고, 매번 Task 함수가 호출될 때마다 작업이 완료되었는지 확인하는
+  구조입니다.
+
+  추천 코드
+
+  `Storage.h` (또는 `Storage_Interface.h`)
+  상태를 나타내는 enum과 Task 함수, 그리고 외부에서 Storage의 상태를 확인할 함수를 추가합니다.
+
+  `c
+  // Storage의 상태를 나타내는 enum
+  typedef enum
+  {
+      STORAGE_STATE_IDLE,      // 아무것도 안 하는 상태
+      STORAGE_STATE_READ_BUSY, // 읽기 작업 중
+      STORAGE_STATE_WRITE_BUSY // 쓰기 작업 중
+  } Storage_State_t;
+
+  // ... 기존 함수들 ...
+
+  // 주기적으로 호출될 Task 함수
+  void Storage_Task(void);
+
+  // Storage가 바쁜지 확인하는 함수
+  int32_t Storage_IsBusy(void);
+  `
+
+
+  `Storage.c`
+  Task 함수를 구현하고, 기존 Load/Save 함수를 non-blocking 방식으로 수정합니다.
+
+  `c
+  // --- Private variables에 상태 변수 추가 ---
+  static Storage_State_t g_storage_state = STORAGE_STATE_IDLE;
+
+  // --- Public 함수 구현 ---
+
+  // Storage_Task 함수 추가
+  void Storage_Task(void)
+  {
+      // 상태가 IDLE이면 할 일이 없음
+      if (g_storage_state == STORAGE_STATE_IDLE)
+      {
+          return;
+      }
+
+      // EEPROM 드라이버가 작업 중인지 확인
+      if (EEPROM_IsBusy(&g_eeprom_handle) == 0) // EEPROM_IsBusy가 0을 반환하면 작업 완료라고 가정
+      {
+          // 이전에 어떤 작업을 했었는지에 따라 후처리
+          if (g_storage_state == STORAGE_STATE_READ_BUSY)
+          {
+              // 읽기 완료 후 처리 (예: 기본값 확인 및 적용)
+              if(g_config_cache.rom_data[ROM_INDEX(IDDD_DBA_REG_ADDRESS_ROM_START)] != ROM_USE_CHECK_VAL)
+              {
+                  Storage_SetDefaultSettings_unlocked();
+                  Storage_SaveSettings(); // 기본값을 다시 저장 요청
+                  return; // SaveSettings가 상태를 WRITE_BUSY로 바꿀 것이므로 여기서 종료
+              }
+          }
+          else if (g_storage_state == STORAGE_STATE_WRITE_BUSY)
+          {
+              // 쓰기 완료 후 처리 (특별히 할 일 없음)
+          }
+
+          // 모든 작업이 끝났으므로 상태를 IDLE로 변경
+          g_storage_state = STORAGE_STATE_IDLE;
+      }
+  }
+
+  // Storage_IsBusy 함수 추가
+  int32_t Storage_IsBusy(void)
+  {
+      return (g_storage_state != STORAGE_STATE_IDLE);
+  }
+
+
+  // --- 기존 함수 수정 ---
+
+  // Storage_LoadSettings 수정
+  int32_t Storage_LoadSettings(void)
+  {
+      // 이미 다른 작업 중이면 에러 반환
+      if (g_storage_state != STORAGE_STATE_IDLE)
+      {
+          return STORAGE_ACCESS_ERR; // Busy Error
+      }
+
+      // EEPROM 읽기 시작 (non-blocking 함수라고 가정)
+      int32_t dwCheck = EEPROM_Read_nonOS(&g_eeprom_handle, ROM_ADDRESS_CONFIG_START,
+  (uint8_t*)&g_config_cache, sizeof(SystemConfig_t));
+      if (dwCheck == 0)
+      {
+          // 읽기 시작 성공. 상태를 BUSY로 변경
+          g_storage_state = STORAGE_STATE_READ_BUSY;
+      }
+      return dwCheck;
+  }
+
+  // Storage_SaveSettings 수정
+  int32_t Storage_SaveSettings(void)
+  {
+      // 이미 다른 작업 중이면 에러 반환
+      if (g_storage_state != STORAGE_STATE_IDLE)
+      {
+          return STORAGE_ACCESS_ERR; // Busy Error
+      }
+
+      // EEPROM 쓰기 시작 (non-blocking 함수라고 가정)
+      int32_t dwCheck = EEPROM_Write_nonOS(&g_eeprom_handle, ROM_ADDRESS_CONFIG_START, (uint8_t
+  *)&g_config_cache, sizeof(SystemConfig_t));
+      if (dwCheck == 0)
+      {
+          // 쓰기 시작 성공. 상태를 BUSY로 변경
+          g_storage_state = STORAGE_STATE_WRITE_BUSY;
+      }
+      return dwCheck;
+  }
+  `
+  참고: 위 코드가 동작하려면 EEPROM_nonOS.c 드라이버에 EEPROM_Read_nonOS, EEPROM_Write_nonOS, EEPROM_IsBusy
+  함수들이 non-blocking 방식으로 구현되어 있어야 합니다. (예: I2C의 DMA나 인터럽트 방식 사용)
+
+
+  2. 캐시(Cache)와 실제 EEPROM 데이터의 불일치 가능성
+  현재 구조에서는 Storage_SetSetting()을 호출하면 g_config_cache만 변경되고, 실제 EEPROM에는
+  Storage_SaveSettings()를 호출해야만 저장됩니다. 만약 SetSetting 호출 후 SaveSettings를 호출하기 전에
+  전원이 꺼지면 변경 사항이 모두 사라집니다.
+
+  개선 제안: 'Dirty Bit' 플래그 사용
+
+
+  캐시가 변경되었는지 여부를 추적하는 플래그(is_dirty)를 도입하여, main 루프에서 주기적으로 이 플래그를
+  확인하고 Storage가 바쁘지 않을 때 자동으로 저장하도록 할 수 있습니다.
+
+  추천 코드 (`Storage.c`)
+
+  `c
+  // --- Private variables에 dirty bit 추가 ---
+  #include <stdbool.h> // bool 타입을 위해 추가
+  static bool is_cache_dirty = false;
+
+  // --- Storage_Task에 자동 저장 로직 추가 ---
+  void Storage_Task(void)
+  {
+      // ... (기존 상태 머신 로직) ...
+
+      // IDLE 상태이고, 캐시에 변경사항이 있으면 자동 저장
+      if (g_storage_state == STORAGE_STATE_IDLE && is_cache_dirty)
+      {
+          Storage_SaveSettings();
+          is_cache_dirty = false; // 저장 요청했으니 플래그 내림
+      }
+  }
+
+  // --- Storage_SetSetting 수정 ---
+  int32_t Storage_SetSetting(uint16_t address, uint32_t value)
+  {
+    int32_t status = STORAGE_ADD_ERR;
+
+    if (IS_ROM_ADDR(address))
+    {
+      if (g_config_cache.rom_data[ROM_INDEX(address)] != value)
+      {
+          g_config_cache.rom_data[ROM_INDEX(address)] = value;
+          is_cache_dirty = true; // 데이터가 변경되었음을 표시
+      }
+      status = 0;
+    }
+
+    return status;
+  }
+  `
+
+
+  요약
+  가장 시급한 것은 1번 항목입니다. 이 문제를 해결하지 않으면 Storage 관련 기능을 사용할 때마다 시스템 전체가
+   눈에 띄게 멈칫거리는 현상을 겪게 될 것입니다.
+
+
+╭─────────────────────────────────────────────────────╮
+│  > non-os이기 때문에 느려도 어쩔 수 없는거 아닌가?  │
+╰─────────────────────────────────────────────────────╯
+
+✦ 좋은 질문입니다. 그리고 그 부분이 바로 non-OS 펌웨어 설계의 가장 중요한 핵심입니다.
+
+  사용자님 말씀처럼, EEPROM에 데이터를 쓰는 물리적인 시간 자체(예: 5ms)는 OS 유무와 관계없이 동일하게 걸리는
+  것이 맞습니다.
+
+
+  하지만 "느리다" 와 "시스템이 멈춘다" 는 것은 완전히 다른 이야기입니다.
+
+
+   - 블로킹 방식 (현재 코드의 잠재적 문제점):
+   - Non-blocking 방식 (제가 제안한 상태 머신 구조):
+   - 블로킹 방식: "전자레인지에 음식을 넣고, 조리가 끝날 때까지 문 앞에서 아무것도 안 하고 계속 기다리는 것"과
+      같습니다. 기다리는 동안에는 전화를 받거나 다른 일을 할 수 없습니다.
+   - Non-blocking 방식: "세탁기에 빨래를 넣고 동작 버튼을 누른 뒤, 세탁이 끝날 동안 다른 집안일(청소, 요리
+     등)을 하는 것"과 같습니다. 가끔씩 세탁이 끝났는지 확인만 하면 됩니다. 이렇게 하면 전체적인 집안일이 훨씬
+     효율적으로 끝나게 됩니다.
+  Non-OS 환경에서는 어떤 함수도 CPU를 오랫동안 독점해서는 안됩니다. 모든 Task 함수는 최대한 빨리 자기 할
+  일을 하고 반환하여 다른 Task에게 CPU를 양보해야 합니다. 이것이 바로 '느려도 괜찮은 것'과 '시스템을 멈추게
+  만드는 것'의 결정적인 차이이며, 제가 상태 머신 구조를 강력하게 제안하는 이유입니다.
+
+
+╭──────────────────────────────────────────────────────────────────────────────────────╮
+│  > storage의 EEPROM 사용은 자주 있지 않기 때문에 그정도 문제는 그대로 가지고 가겠어  │
+╰──────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 알겠습니다. 해당 기능의 사용 빈도가 낮고 시스템 전체 반응성에 미치는 영향이 허용 가능한 수준이라면, 블로킹
+  동작을 감수하는 것도 충분히 현실적인 설계 결정이 될 수 있습니다.
+
+
+  그러면 non-blocking 구조 변경 제안은 제외하고, 현재의 블로킹 구조를 유지한다는 전제 하에 코드를 다시
+  검토하여 다른 개선점을 찾아보겠습니다.
+
+  ### Storage_LoadSettings() 함수의 예측 어려운 동작
+
+
+  현재 Storage_LoadSettings() 함수는 이름과 달리 경우에 따라 쓰기 동작(`Storage_SaveSettings()`)까지
+  수행합니다.
+
+  문제 코드 (`Storage.c`)
+
+  `c
+  int32_t Storage_LoadSettings(void)
+  {
+    int32_t dwCheck = 0;
+
+    // 1. EEPROM에서 데이터를 읽음 (느린 작업)
+    dwCheck = EEPROM_Read(&g_eeprom_handle, ROM_ADDRESS_CONFIG_START, (uint8_t*)&g_config_cache,
+  sizeof(SystemConfig_t));
+    if(dwCheck) return dwCheck;
+
+    // 2. 데이터가 유효하지 않으면
+    if(g_config_cache.rom_data[ROM_INDEX(IDDD_DBA_REG_ADDRESS_ROM_START)] != ROM_USE_CHECK_VAL)
+    {
+      Storage_SetDefaultSettings_unlocked();
+
+      // 3. EEPROM에 다시 씀 (매우 느린 작업)
+      Storage_SaveSettings();
+    }
+
+    return dwCheck;
+  }
+  `
+  문제점:
+  -   예측 불가능성: 함수를 호출하는 쪽에서는 Load라는 이름만 보고 당연히 읽기 동작만 할 것이라고
+  예상하지만, 최초 부팅 시에는 (읽기 + 쓰기) 라는 매우 긴 시간 동안 함수가 블로킹될 수 있습니다.
+  -   단일 책임 원칙 위배: LoadSettings 함수가 '읽기'와 '기본값 설정 및 저장'이라는 두 가지 책임을 가지고
+  있어 코드의 역할이 명확하지 않습니다.
+
+  개선 제안: 책임 분리
+
+
+  Load 함수는 읽기만 담당하고, 데이터가 유효하지 않다는 것을 반환값으로 알려주는 것이 더 좋습니다. 그러면
+  상위 호출자가 데이터가 유효하지 않을 때 어떻게 할지(기본값을 쓸지, 에러를 표시할지 등)를 결정할 수
+  있습니다.
+
+  추천 코드
+
+  `Storage_Interface.h`
+  새로운 상태를 나타내는 반환값을 추가합니다.
+
+  `c
+  // 기존 에러 코드에 추가
+  #define STORAGE_UNINITIALIZED         (-12) // 데이터가 초기화되지 않은 상태
+  `
+
+  `Storage.c`
+  Load 함수가 Save를 호출하지 않도록 수정합니다.
+
+  `c
+  int32_t Storage_LoadSettings(void)
+  {
+    int32_t dwCheck = 0;
+
+    // EEPROM에서 데이터를 읽음
+    dwCheck = EEPROM_Read(&g_eeprom_handle, ROM_ADDRESS_CONFIG_START, (uint8_t*)&g_config_cache,
+  sizeof(SystemConfig_t));
+    if(dwCheck) return dwCheck; // 읽기 자체에서 에러가 나면 바로 반환
+
+    // 데이터가 유효한지 확인
+    if(g_config_cache.rom_data[ROM_INDEX(IDDD_DBA_REG_ADDRESS_ROM_START)] != ROM_USE_CHECK_VAL)
+    {
+      // 데이터가 유효하지 않으면, 캐시에만 기본값을 설정하고
+      Storage_SetDefaultSettings_unlocked();
+      // "초기화 필요" 상태를 반환
+      return STORAGE_UNINITIALIZED;
+    }
+
+    return STORAGE_SUCCESS; // 성공 시 0 (또는 STORAGE_SUCCESS) 반환
+  }
+  `
+
+
+  상위 모듈(예: `User_Main.c`)에서의 사용 예시
+  이제 시스템 초기화 흐름에서 다음과 같이 명시적으로 처리할 수 있습니다.
+
+  `c
+  // In User_Main.c or similar startup code
+
+  int32_t storage_status = Storage_if_LoadConfiguration();
+
+  if (storage_status == STORAGE_UNINITIALIZED)
+  {
+      // EEPROM이 초기화되지 않았으므로, 기본값을 저장하라는 메시지를 표시하거나 바로 저장
+      printf("Storage is not initialized. Saving default settings...\n");
+      Storage_if_SaveConfiguration(); // 여기서 명시적으로 저장 함수 호출
+  }
+  else if (storage_status != STORAGE_SUCCESS)
+  {
+      // 그 외 다른 에러 처리
+      printf("Failed to load storage settings, error: %ld\n", storage_status);
+  }
+  `
+
+
+  장점:
+  -   Storage_LoadSettings 함수는 이제 이름 그대로 '읽기'만 수행하여 동작을 예측하기 쉬워집니다.
+  -   시스템 초기화 시 EEPROM을 포맷하고 쓸지 여부를 상위 레벨에서 명확하게 제어할 수 있습니다.
+  -   함수의 역할이 명확하게 분리되어 코드를 이해하고 유지보수하기 좋아집니다.
+
+
+  블로킹 이슈를 감수하기로 하셨더라도, 이처럼 함수의 책임을 명확히 분리하는 것은 코드의 품질을 높이는 데 큰
+  도움이 될 것입니다.
+
+
+
+╭──────────────────────────────────────────────────────╮
+│  > 제시 한 방법으로 수정 했어 코드를 다시 검토 해줘  │
+╰──────────────────────────────────────────────────────╯
+
+✦ 네, 알겠습니다. 제안해 드린 '책임 분리' 방법을 적용한 코드를 다시 검토하겠습니다. 관련 파일들을 확인하고
+  최종 의견을 드리겠습니다.
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ✓  ReadManyFiles Will attempt to read and concatenate files using patterns:…                      │
+ │                                                                                                   │
+ │                                                                                                   │
+ │    ### ReadManyFiles Result (Target Dir:                                                          │
+ │    `D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick`)                              │
+ │                                                                                                   │
+ │    Successfully read and concatenated content from **4 file(s)**.                                 │
+ │                                                                                                   │
+ │    **Processed Files:**                                                                           │
+ │    - `USER/App/Storage/Storage.c`                                                                 │
+ │    - `USER/App/Storage/Storage.h`                                                                 │
+ │    - `USER/App/Storage/Storage_Interface.c`                                                       │
+ │    - `USER/App/Storage/Storage_Interface.h`                                                       │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────╯
+✦
+  네, 수정하신 코드를 최종적으로 확인했습니다.
+
+  완벽하게 수정되었습니다.
+
+
+  Storage_LoadSettings 함수의 책임이 명확하게 분리되어 이제 코드가 훨씬 더 안정적이고 예측 가능하게 동작할
+  것입니다.
+
+  ### 최종 검토 결과
+
+
+   1. `Storage_Interface.h`
+   2. `Storage.c`
+  이제 상위 모듈(예: User_Main)은 Storage_if_LoadConfiguration()을 호출한 후, 반환값이
+  STORAGE_UNINITIALIZED인 경우에만 Storage_if_SaveConfiguration()을 호출하여 EEPROM에 기본값을 쓰는 흐름을
+  명확하게 제어할 수 있습니다.
+
+
+  블로킹 동작을 감수하기로 한 설계 결정 하에서, 현재 Storage 모듈의 코드는 매우 깔끔하고 견고한 구조를
+  갖추게 되었습니다. 여러 번의 수정을 통해 코드 품질을 높이시느라 수고 많으셨습니다.
+
+
+  이 모듈에 대해서는 더 이상 개선을 제안할 부분이 없습니다.
+  
+  
+
+
+
+
+  

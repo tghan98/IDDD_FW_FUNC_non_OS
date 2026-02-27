@@ -1,0 +1,1460 @@
+"D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\MainCommunication_App\MainCom_App.h"
+"D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\MainCommunication_App\MainCom_App.c"
+1. 해당 파일을 검토 해줘, USART로 부터 문자열 명령을 받아서 실행 하는 Application 코드를 구현 할거야 
+2. USART는 BLE와 연결 되어 있고 BLE 드라이버는 BoTnLE525BLE_nonOS("D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\Drive\BoTnLE525\BoTnLE525BLE_nonOS.c")이다.
+3. MainCom_App이 MAIN_COM_STATE_INIT 상태 일때 BoTnLE_Power_On()을 실행해 BLE가 정상적으로 초기화 된 것을 확인 한다.
+4. BLE가 BOTNLE_CON_STATE_DISCON 상태이면 AT 명령 모드로 동작하고  BOTNLE_CON_STATE_CONECT상태이면 Main Com Command 모드로 동작 한다.
+5. Main Com Command 모드는 상위 제어기(PC등)로 부터 문자열 명령을 받는다. 
+   예를들면 ">ledpw 1 600\r\n" 을 받으면 '>'는 PC에서 보낸 명령의 수신 시작 문자 "ledpw" 명령 "1"은 채널 "600"은 led 전류 값 이 된다 "1"은 int 형 1로 , "600"은 int형 600이 된다.
+6. 응답은 "<ledpw 1 600 \r\n" 한다.
+7. 위의 내용으로 코드를 제시 해주고 설명 해줘, 적용은 내가 직접 할게
+
+
+✦ 네, 알겠습니다. Main Communication Application의 요구사항을 정확히 이해했습니다.
+
+  RTOS를 사용하지 않는 환경에서 BLE를 통해 문자열 명령어를 파싱하고 처리하는 것은 상태 머신(State Machine)과
+  문자열 처리 기법을 잘 활용해야 하는 중요한 작업입니다.
+
+
+  제시해주신 요구사항을 바탕으로 MainCom_App.c와 MainCom_App.h에 필요한 코드 구조와 구현 예시를 단계별로
+  설명하고 제안해 드리겠습니다. 먼저 관련 파일들을 모두 읽고 현재 구조를 파악하겠습니다.
+
+
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ✓  ReadManyFiles Will attempt to read and concatenate files using patterns:…                      │
+ │                                                                                                   │
+ │                                                                                                   │
+ │    ### ReadManyFiles Result (Target Dir:                                                          │
+ │    `D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick`)                              │
+ │                                                                                                   │
+ │    Successfully read and concatenated content from **2 file(s)**.                                 │
+ │                                                                                                   │
+ │    **Processed Files:**                                                                           │
+ │    - `USER/App/MainCommunication_App/MainCom_App.c`                                               │
+ │    - `USER/App/MainCommunication_App/MainCom_App.h`                                               │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────╯
+✦
+  네, 파일들을 모두 확인했습니다. 현재 MainCom_App은 기본적인 뼈대만 갖추고 있네요. 여기에 말씀하신 요구사항을
+   만족하는 상태 머신과 명령어 처리 로직을 어떻게 추가할 수 있는지 단계별로 코드와 함께 제안해 드리겠습니다.
+
+
+  수정은 직접 하신다고 하셨으니, 아래 제안을 참고하여 코드를 완성해나가시면 됩니다.
+
+  ---
+
+
+  단계 1: 상태(State) 및 명령어 정의 (MainCom_App.h)
+  `c
+  / Includes ------------------------------------------------------------------/
+  #include "main.h"
+  #include "MainCom_Interface.h"
+
+  // 추가: BLE 드라이버 헤더 포함
+  #include "BoTnLE525BLE_nonOS.h"
+
+  / Define to prevent recursive inclusion -------------------------------------/
+  #ifndef __MAIN_COM_APP_H__
+  #define __MAIN_COM_APP_H__
+
+  // 1. MainCom의 상태(State) 정의
+  typedef enum
+  {
+      MAIN_COM_STATE_INIT,                // BLE 전원 켜고 초기화 대기
+      MAIN_COM_STATE_INIT_FAIL,           // 초기화 실패 상태
+      MAIN_COM_STATE_CHECK_CONNECTION,    // BLE 연결 상태 확인
+      MAIN_COM_STATE_AT_MODE,             // AT 명령어 처리 모드 (연결 안됨)
+      MAIN_COM_STATE_CMD_MODE,            // 상위 제어기 명령어 처리 모드 (연결됨)
+  } MainCom_State_t;
+
+
+  // 2. 명령어 처리를 위한 구조체 정의
+  #define MAX_CMD_ARGS 5 // 명령어의 최대 인자 개수 (예: 5개)
+  typedef struct
+  {
+      char cmd_str[20];               // "ledpw"와 같은 명령어 문자열
+      int args[MAX_CMD_ARGS];         // 정수형으로 변환된 인자들
+      int arg_count;                  // 실제 파싱된 인자의 개수
+  } ParsedCommand_t;
+
+
+  // 3. 명령어와 핸들러 함수를 매핑하기 위한 구조체
+  // 함수 포인터를 사용합니다.
+  typedef struct
+  {
+      const char* cmd_name;
+      int32_t (*handler)(ParsedCommand_t* cmd);
+  } CommandHandler_t;
+
+
+  // 함수 프로토타입
+  int MainCom_App_Init(void);
+  void MainCom_App_Task(void);
+
+  #endif / __MAIN_COM_APP_H__ /
+  `
+
+  ---
+
+  ### 단계 2: 상태 머신(State Machine) 구현 (MainCom_App.c)
+
+  MainCom_App_Task() 함수 내부에 위에서 정의한 상태에 따라 다르게 동작하는 switch 문을 만듭니다.
+
+
+  `MainCom_App.c` 수정 제안:
+
+
+  `c
+  / Private variables ---------------------------------------------------------/
+  // ... 기존 변수들 ...
+  static MainCom_State_t g_eMainCom_State;
+  static BoTnLE523_Drv_t g_BLE_Drive;
+
+  // 추가: 명령어 처리를 위한 버퍼
+  static uint8_t g_uCmdParseBuf[MAIN_COM_RX_BUF];
+
+
+  / Private function prototypes -----------------------------------------------/
+  // ... 기존 함수들 ...
+
+  // 추가: 명령어 처리 관련 함수 프로토타입
+  static void Process_AT_Mode(void);
+  static void Process_CMD_Mode(void);
+  static int32_t Parse_Main_Command(uint8_t* buffer, uint32_t len, ParsedCommand_t* parsed_cmd);
+  static int32_t Execute_Command(ParsedCommand_t* parsed_cmd);
+
+  // 추가: 명령어 핸들러 함수 프로토타입
+  static int32_t Handle_ledpw(ParsedCommand_t* cmd);
+  // ... 다른 명령어 핸들러들 ...
+
+
+  // 추가: 명령어 테이블 정의
+  static const CommandHandler_t g_command_table[] = {
+      {"ledpw", Handle_ledpw},
+      // {"다른명령어", Handle_다른명령어},
+      // ... 여기에 새로운 명령어를 계속 추가 ...
+  };
+  #define COMMAND_TABLE_SIZE (sizeof(g_command_table) / sizeof(CommandHandler_t))
+
+
+  / Function -------------------------------------------------------------------/
+
+  int MainCom_App_Init(void)
+  {
+      int32_t dwCheck = 0;
+
+      // BLE 드라이버 설정
+      dwCheck = BotnLE_BLE_Config(&g_BLE_Drive, &MAIN_COM_UART, MAIN_COM_BAUDRATE);
+      if(dwCheck) MAIN_COM_APP_ERR(dwCheck);
+
+      // 상태 초기화
+      g_eMainCom_State = MAIN_COM_STATE_INIT;
+
+      return dwCheck;
+  }
+
+  void MainCom_App_Task(void)
+  {
+      int32_t dwCheck = 0;
+
+      switch(g_eMainCom_State)
+      {
+          case MAIN_COM_STATE_INIT:
+              // 3. 요구사항: BoTnLE_Power_On() 실행
+              dwCheck = BoTnLE_Power_On(&g_BLE_Drive);
+              if (dwCheck == BOTNLE_SUCCESS)
+              {
+                  // 성공 시, 연결 상태 확인으로 전환
+                  g_eMainCom_State = MAIN_COM_STATE_CHECK_CONNECTION;
+              }
+              else
+              {
+                  // 실패 시, 에러 상태로 전환하고 대기
+                  g_eMainCom_State = MAIN_COM_STATE_INIT_FAIL;
+              }
+              break;
+
+          case MAIN_COM_STATE_CHECK_CONNECTION:
+              // 4. 요구사항: BLE 연결 상태 확인
+              // BoTnLE 드라이버에 연결 상태를 가져오는 함수가 필요합니다. (예: BoTnLE_Get_Connect_State)
+              // 이 함수는 직접 구현해야 합니다. 여기서는 함수가 있다고 가정합니다.
+              if (BoTnLE_Get_Connect_State(&g_BLE_Drive) == BOTNLE_CON_STATE_CONECT)
+              {
+                  g_eMainCom_State = MAIN_COM_STATE_CMD_MODE;
+              }
+              else
+              {
+                  g_eMainCom_State = MAIN_COM_STATE_AT_MODE;
+              }
+              break;
+
+          case MAIN_COM_STATE_AT_MODE:
+              Process_AT_Mode();
+              break;
+
+          case MAIN_COM_STATE_CMD_MODE:
+              Process_CMD_Mode();
+              break;
+
+          case MAIN_COM_STATE_INIT_FAIL:
+              // 초기화 실패 시, 아무것도 하지 않고 대기하거나
+              // 일정 시간 후 재시도를 구현할 수 있습니다.
+              break;
+      }
+  }
+  `
+
+
+  참고: BoTnLE_Get_Connect_State() 함수는 BLE 드라이버에 직접 구현해야 합니다. 이 함수는 BLE 모듈에
+  AT+STATUS? 같은 명령을 보내 현재 연결 상태를 주기적으로 확인하고 그 결과를 반환해야 합니다.
+
+  ---
+
+  ### 단계 3: 명령어 파싱 및 실행 로직 구현 (MainCom_App.c)
+
+
+  가장 핵심적인 부분입니다. Process_CMD_Mode에서 문자열을 수신하고, 파싱하고, 실행하는 로직을 구현합니다.
+
+  `MainCom_App.c`에 아래 함수들 추가:
+
+
+  `c
+  /**
+    * @brief  상위 제어기 명령어 처리 모드
+    */
+  static void Process_CMD_Mode(void)
+  {
+      int32_t len;
+      ParsedCommand_t parsed_cmd;
+
+      // 5. 요구사항: BLE로부터 문자열 명령 수신
+      // BoTnLE_Receive_AT_Command_String 함수를 사용하여 '\r'을 만날 때까지 수신
+      len = BoTnLE_Receive_AT_Command_String(&g_BLE_Drive, 100); // 100ms 타임아웃
+
+      if (len > 0)
+      {
+          // 수신된 데이터가 있으면 g_uCmdParseBuf로 복사
+          memcpy(g_uCmdParseBuf, g_BLE_Drive.uRx_Buff, len);
+          g_uCmdParseBuf[len] = '\0'; // Null-terminated string으로 만듦
+
+          // 명령어 파싱
+          if (Parse_Main_Command(g_uCmdPparseBuf, len, &parsed_cmd) == 0)
+          {
+              // 파싱 성공 시, 명령어 실행
+              Execute_Command(&parsed_cmd);
+          }
+      }
+
+      // 만약 연결이 끊어졌는지 주기적으로 확인하고 싶다면
+      // if (BoTnLE_Get_Connect_State(&g_BLE_Drive) == BOTNLE_CON_STATE_DISCON)
+      // {
+      //     g_eMainCom_State = MAIN_COM_STATE_CHECK_CONNECTION;
+      // }
+  }
+
+  /**
+    * @brief  수신된 문자열을 파싱하여 명령어와 인자로 분리
+    * @note   sscanf를 사용하여 안전하게 파싱
+    */
+  static int32_t Parse_Main_Command(uint8_t* buffer, uint32_t len, ParsedCommand_t* parsed_cmd)
+  {
+      // 5. 요구사항: ">"로 시작하는지 확인
+      if (buffer[0] != '>')
+      {
+          return -1; // 시작 문자가 다름
+      }
+
+      // sscanf를 사용하여 문자열에서 명령어와 정수 인자를 추출
+      // 예: ">ledpw 1 600"
+      parsed_cmd->arg_count = sscanf((char*)buffer + 1, "%s %d %d",
+                                     parsed_cmd->cmd_str,
+                                     &parsed_cmd->args[0],
+                                     &parsed_cmd->args[1]);
+
+      // sscanf는 성공적으로 읽은 항목의 개수를 반환합니다.
+      // cmd_str도 하나의 항목이므로, 실제 숫자 인자의 개수는 (arg_count - 1) 입니다.
+      if (parsed_cmd->arg_count < 1)
+      {
+          return -1; // 파싱 실패
+      }
+
+      parsed_cmd->arg_count -= 1; // 명령어 문자열을 제외한 실제 인자 개수
+
+      return 0; // 성공
+  }
+
+  /**
+    * @brief  파싱된 명령어를 명령어 테이블에서 찾아 핸들러 실행
+    */
+  static int32_t Execute_Command(ParsedCommand_t* parsed_cmd)
+  {
+      for (int i = 0; i < COMMAND_TABLE_SIZE; i++)
+      {
+          if (strcmp(parsed_cmd->cmd_str, g_command_table[i].cmd_name) == 0)
+          {
+              // 일치하는 명령어를 찾으면 핸들러 함수 호출
+              return g_command_table[i].handler(parsed_cmd);
+          }
+      }
+      return -1; // 지원하지 않는 명령어
+  }
+
+  /**
+    * @brief  "ledpw" 명령어 핸들러
+    */
+  static int32_t Handle_ledpw(ParsedCommand_t* cmd)
+  {
+      // 5. 요구사항: 인자 개수 확인 및 처리
+      if (cmd->arg_count != 2)
+      {
+          // 필요한 인자 개수가 맞지 않음
+          BoTnLE_AT_Command_Send(&g_BLE_Drive, "<ERROR: Invalid arguments>\r\n");
+          return -1;
+      }
+
+      int channel = cmd->args[0];
+      int current = cmd->args[1];
+
+      // 실제 동작 수행 (예: SystemControl 모듈 함수 호출)
+      // SystemControl_if_Set_LED_Current(channel, current);
+
+      // 6. 요구사항: 응답 전송
+      BoTnLE_AT_Command_Send(&g_BLE_Drive, "<%s %d %d>\r\n", cmd->cmd_str, channel, current);
+
+      return 0;
+  }
+
+  /**
+    * @brief  AT 명령어 처리 모드 (현재는 비어있음)
+    */
+  static void Process_AT_Mode(void)
+  {
+      // 이 모드에서는 주기적으로 연결을 시도하거나,
+      // AT 명령어를 직접 입력받아 처리하는 로직을 구현할 수 있습니다.
+      // 지금은 단순히 연결 상태를 다시 확인하도록 합니다.
+      g_eMainCom_State = MAIN_COM_STATE_CHECK_CONNECTION;
+      HAL_Delay(1000); // 1초마다 확인
+  }
+  `
+
+  요약 및 다음 단계
+   1. `MainCom_App.h` 수정: 제안에 따라 MainCom_State_t, ParsedCommand_t, CommandHandler_t를 추가합니다.
+  이 제안들을 바탕으로 코드를 작성하시면 요구하신 기능들을 체계적으로 구현하실 수 있을 것입니다.
+  
+  
+  
+╭───────────────────────────────────────────────────────────────────────────────────────╮
+│  > parsed_cmd->arg_count = sscanf((char*)buffer + 1, "%s %d %d",                      │
+│                                         parsed_cmd->cmd_str,                          │
+│                                         &parsed_cmd->args[0],                         │
+│                                         &parsed_cmd->args[1]);                        │
+│    면 범용성이 없는 것 같은데 에를 들면 "trfrun" 명령 하나 일 때는 어떻게 해야 하지?  │
+╰───────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 정확하고 중요한 지적입니다. sscanf를 고정된 형식으로 사용하는 것은 말씀하신 대로 범용성이 크게 떨어지며,
+  인자의 개수가 다른 명령어를 처리할 수 없습니다.
+
+
+  "trfrun"처럼 인자가 없는 명령어는 물론, 인자가 1개, 3개 등 다양한 명령어를 모두 처리할 수 있는 훨씬 더
+  유연하고 일반적인 방법으로 수정해야 합니다.
+
+  이를 위해 C언어에서 문자열을 토큰(token)으로 분리하는 표준 함수인 strtok()를 사용하는 것이 가장 좋은
+  해결책입니다.
+
+
+  아래에 strtok()를 사용하여 Parse_Main_Command 함수를 개선한 코드와, "trfrun" 같은 인자 없는 명령어를
+  처리하는 핸들러 예시를 함께 제시해 드리겠습니다.
+
+  ---
+
+  ### 개선된 Parse_Main_Command 함수 (MainCom_App.c)
+
+
+  이 함수는 sscanf 대신 strtok을 사용하여, 공백이나 개행 문자를 기준으로 문자열을 잘라내어 명령어와 인자들을
+   순차적으로 분리합니다.
+
+  `MainCom_App.c`의 `Parse_Main_Command` 함수 교체 제안:
+
+
+  `c
+  #include <stdlib.h> // atoi 함수를 위해 추가
+
+  /**
+    * @brief  수신된 문자열을 파싱하여 명령어와 인자로 분리 (범용 버전)
+    * @note   strtok을 사용하여 가변 인자를 처리합니다.
+    */
+  static int32_t Parse_Main_Command(uint8_t* buffer, uint32_t len, ParsedCommand_t* parsed_cmd)
+  {
+      // 1. 시작 문자가 '>'인지 확인
+      if (buffer[0] != '>')
+      {
+          return -1;
+      }
+
+      // 2. 파싱 전에 구조체를 깨끗하게 초기화
+      memset(parsed_cmd, 0, sizeof(ParsedCommand_t));
+
+      // 3. strtok으로 문자열을 토큰으로 분리. 구분자는 공백(" "), \r, \n 입니다.
+      // 첫 번째 토큰(명령어)을 가져옵니다.
+      char* token = strtok((char*)buffer + 1, " \r\n");
+      if (token == NULL)
+      {
+          return -1; // 파싱할 명령어가 없음
+      }
+
+      // 4. 첫 토큰을 명령어 문자열로 복사
+      strncpy(parsed_cmd->cmd_str, token, sizeof(parsed_cmd->cmd_str) - 1);
+
+      // 5. 다음 토큰부터는 인자(argument)이므로, 루프를 돌며 처리
+      while (1)
+      {
+          token = strtok(NULL, " \r\n");
+
+          if (token == NULL)
+          {
+              // 더 이상 분리할 토큰이 없으면 루프 종료
+              break;
+          }
+
+          // 최대 인자 개수를 초과하지 않았는지 확인
+          if (parsed_cmd->arg_count < MAX_CMD_ARGS)
+          {
+              // 문자열 토큰을 정수로 변환(atoi)하여 저장
+              parsed_cmd->args[parsed_cmd->arg_count] = atoi(token);
+              parsed_cmd->arg_count++;
+          }
+          else
+          {
+              // 최대 인자 개수를 초과하면 루프 종료
+              break;
+          }
+      }
+
+      return 0; // 파싱 성공
+  }
+  `
+  참고: atoi는 간단하지만 에러 처리가 불가능합니다. 더 안정적인 코드를 원하시면 strtol 함수를 사용하는 것이
+  좋습니다.
+
+  ---
+
+  ### 다양한 인자를 처리하는 핸들러 함수 예시
+
+
+  이제 각 핸들러 함수는 자신이 필요로 하는 인자의 개수(arg_count)가 정확히 들어왔는지 확인하기만 하면
+  됩니다.
+
+  `MainCom_App.c`에 추가할 핸들러 함수 예시:
+
+
+  `c
+  /**
+    * @brief  "trfrun" 명령어 핸들러 (인자 0개)
+    */
+  static int32_t Handle_trfrun(ParsedCommand_t* cmd)
+  {
+      // 1. 이 명령어는 인자가 0개여야 합니다.
+      if (cmd->arg_count != 0)
+      {
+          BoTnLE_AT_Command_Send(&g_BLE_Drive, "<ERROR: trfrun requires 0 arguments>\r\n");
+          return -1;
+      }
+
+      // 2. 실제 동작 수행
+      // 예: SystemControl_if_TRF_Run();
+
+      // 3. 응답 전송
+      BoTnLE_AT_Command_Send(&g_BLE_Drive, "<%s>\r\n", cmd->cmd_str);
+
+      return 0;
+  }
+
+
+  /**
+    * @brief  "ledpw" 명령어 핸들러 (인자 2개) - 기존 코드와 동일
+    */
+  static int32_t Handle_ledpw(ParsedCommand_t* cmd)
+  {
+      // 1. 이 명령어는 인자가 2개여야 합니다.
+      if (cmd->arg_count != 2)
+      {
+          BoTnLE_AT_Command_Send(&g_BLE_Drive, "<ERROR: ledpw requires 2 arguments>\r\n");
+          return -1;
+      }
+
+      int channel = cmd->args[0];
+      int current = cmd->args[1];
+
+      // 2. 실제 동작 수행
+      // SystemControl_if_Set_LED_Current(channel, current);
+
+      // 3. 응답 전송
+      BoTnLE_AT_Command_Send(&g_BLE_Drive, "<%s %d %d>\r\n", cmd->cmd_str, channel, current);
+
+      return 0;
+  }
+  `
+
+  ### 명령어 테이블 업데이트
+
+  마지막으로, 새로 만든 Handle_trfrun 핸들러를 명령어 테이블에 등록해야 합니다.
+
+  `MainCom_App.c`의 `g_command_table` 수정:
+
+
+  `c
+  static const CommandHandler_t g_command_table[] = {
+      {"ledpw",  Handle_ledpw},
+      {"trfrun", Handle_trfrun}, // "trfrun" 명령어 추가
+      // ... 여기에 새로운 명령어를 계속 추가 ...
+  };
+  `
+
+  ### 요약
+
+
+  이처럼 strtok을 사용하면, 각기 다른 수의 인자를 갖는 다양한 명령어들을 하나의 파싱 로직으로 처리할 수 있어
+   코드의 범용성과 확장성이 크게 향상됩니다. 지적해주신 덕분에 코드가 훨씬 견고해졌습니다.
+
+╭───────────────────────────────────────────────────────────────────╮
+│  > 인터럽트에 사용 하려고 할때 크리티컬 섹션 코드가 어떻게 되지?  │
+╰───────────────────────────────────────────────────────────────────╯
+
+✦ 네, 좋은 질문입니다. 만약 MainCom_App_RxQue_Put() 함수를 UART 수신 완료 인터럽트
+  핸들러(HAL_UART_RxCpltCallback) 안에서 직접 호출하게 된다면, 반드시 임계 영역(Critical Section) 처리를
+  해주어야 합니다.
+
+
+  왜 임계 영역이 필요한가? (Race Condition)
+  dwQueCnt++ 같은 코드는 한 줄처럼 보이지만, 실제로는 아래 3단계로 동작합니다.
+  1.  dwQueCnt의 현재 값을 메모리에서 읽는다.
+  2.  값에 1을 더한다.
+  3.  결과를 다시 메모리에 쓴다.
+
+
+  만약 1번과 2번 사이, 또는 2번과 3번 사이에 인터럽트가 발생해서 MainCom_App_RxQue_Get() 함수가 dwQueCnt
+  값을 변경해버리면, dwQueCnt 값이 꼬이면서 큐가 오작동하게 됩니다. 이를 경쟁 상태(Race Condition)라고
+  합니다.
+
+  ### 크리티컬 섹션 코드 구현 방법
+
+
+  가장 일반적인 방법은 공유 변수(dwCircHead, dwCircTail, dwQueCnt)에 접근하는 코드 블록을 실행하는 동안 전체
+   인터럽트를 잠시 비활성화하는 것입니다.
+
+  ARM Cortex-M 프로세서(STM32)에서는 CMSIS-Core가 제공하는 __disable_irq()와 __enable_irq() 함수를
+  사용합니다.
+
+
+  아래에 MainCom_App.c의 큐 관련 함수들에 임계 영역을 적용한 코드를 제시합니다.
+
+  ---
+
+  #### 1. volatile 키워드 추가
+
+
+  인터럽트와 메인 루프에서 공유하는 변수는 컴파일러가 최적화를 잘못하는 것을 막기 위해 volatile 키워드를
+  붙여주어야 합니다.
+
+  `MainCom_App.c`의 큐 구조체 정의 수정:
+
+  `c
+  typedef struct
+  {
+    uint8_t uRxBuf[MAIN_COM_RX_QUE_SZ];
+
+    // volatile: 이 변수들은 언제든지 외부(인터럽트)에서 변경될 수 있음을 컴파일러에게 알림
+    volatile uint32_t dwCircHead;
+    volatile uint32_t dwCircTail;
+    volatile uint32_t dwQueCnt;
+
+  } Main_Com_App_Rx_Que_t;
+  `
+
+  #### 2. Put 함수에 임계 영역 적용
+
+  Put 함수는 주로 인터럽트 핸들러 안에서 호출됩니다.
+
+
+  `MainCom_App.c`의 `MainCom_App_RxQue_Put` 함수 수정 제안:
+
+  `c
+  static int32_t MainCom_App_RxQue_Put(uint8_t uRxData)
+  {
+    // 큐가 꽉 찼는지 먼저 확인합니다.
+    if(g_tMainComRxQueHandle.dwQueCnt >= MAIN_COM_RX_QUE_SZ) return MAIN_COM_RXQUE_FULL;
+
+    // --- 임계 영역 시작 ---
+    __disable_irq();
+
+    // 인터럽트가 비활성화된 동안 Get 함수가 동작하지 않으므로
+    // 큐의 변수들을 안전하게 수정할 수 있습니다.
+    g_tMainComRxQueHandle.uRxBuf[g_tMainComRxQueHandle.dwCircHead] = uRxData;
+
+    g_tMainComRxQueHandle.dwCircHead =
+      (g_tMainComRxQueHandle.dwCircHead  + 1) % MAIN_COM_RX_QUE_SZ;
+
+    g_tMainComRxQueHandle.dwQueCnt++;
+
+    __enable_irq();
+    // --- 임계 영역 종료 ---
+
+    return 0;
+  }
+  `
+
+  #### 3. Get 함수에 임계 영역 적용
+
+  Get 함수는 주로 메인 루프(Task)에서 호출됩니다.
+
+  `MainCom_App.c`의 `MainCom_App_RxQue_Get` 함수 수정 제안:
+
+  `c
+  static int32_t MainCom_App_RxQue_Get(uint8_t *p_uRxData)
+  {
+    int32_t result = MAIN_COM_RXQUE_EMPTY;
+
+    if(p_uRxData == NULL) return MAIN_COM_SYSTEM_ERR;
+
+    // --- 임계 영역 시작 ---
+    __disable_irq();
+
+    // 큐에 데이터가 있는지 확인
+    if(g_tMainComRxQueHandle.dwQueCnt > 0 )
+    {
+      // 인터럽트가 비활성화된 동안 Put 함수가 동작하지 않으므로
+      // 큐의 변수들을 안전하게 수정할 수 있습니다.
+      *p_uRxData = g_tMainComRxQueHandle.uRxBuf[g_tMainComRxQueHandle.dwCircTail];
+
+      g_tMainComRxQueHandle.dwCircTail
+        = ( g_tMainComRxQueHandle.dwCircTail + 1) % MAIN_COM_RX_QUE_SZ;
+
+      g_tMainComRxQueHandle.dwQueCnt--;
+
+      result = 0;
+    }
+
+    __enable_irq();
+    // --- 임계 영역 종료 ---
+
+    return result;
+  }
+  `
+
+  ### 중요 사항
+
+
+   - 임계 영역은 최대한 짧게: __disable_irq()와 __enable_irq() 사이의 코드는 가능한 한 짧아야 합니다.
+     인터럽트가 비활성화된 시간이 길어지면 다른 중요한 시스템 타이머 등의 인터럽트 처리가 지연되어 전체
+     시스템에 문제를 일으킬 수 있습니다.
+  이 코드를 적용하면 인터럽트 환경에서도 큐를 안전하게 사용할 수 있습니다.
+
+╭───────────────────────────────────────────────────────────────────────────╮
+│  > sprintf 대신 사용하는 함수가 무엇이지? MCU에서 사용하는 함수로 알려줘  │
+╰───────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 아주 좋은 질문입니다. sprintf는 사용하기 편하지만 MCU 환경에서는 몇 가지 큰 단점 때문에 사용을 기피하는
+  경우가 많습니다.
+
+
+   - 버퍼 오버플로우 위험: 목적지 버퍼의 크기를 확인하지 않아, 버퍼를 넘어서는 데이터를 쓰게 되면 메모리가
+     손상되고 시스템이 멈출 수 있습니다.
+  sprintf의 "안전한(safe)" 버전이라고 생각하시면 됩니다. 거의 모든 최신 MCU 컴파일러(GCC, ARM Compiler
+  등)에서 표준으로 지원합니다.
+
+
+   - 특징: 출력할 버퍼의 최대 크기를 인자로 받아서, 그 크기를 절대 넘지 않도록 스스로 길이를 조절합니다. 버퍼
+     오버플로우를 원천적으로 방지할 수 있습니다.
+  `c
+      #include <stdio.h>
+
+      char my_buffer[50];
+      int channel = 1;
+      int current = 600;
+
+      // 버퍼의 크기(50)를 알려주므로 절대 50바이트를 넘지 않음
+      snprintf(my_buffer, sizeof(my_buffer), "<ledpw %d %d>", channel, current);
+
+      // my_buffer에는 "<ledpw 1 600>" 이라는 문자열이 안전하게 저장됩니다.
+      `
+
+  ### 2. vsnprintf
+
+
+  snprintf와 동일하지만, ... 대신 va_list 타입의 가변 인자를 직접 받는 함수입니다.
+
+
+   - 특징: printf와 같은 가변 인자 함수를 직접 만들 때(래핑할 때) 매우 유용합니다. 예를 들어, 로그 출력 함수나
+      AT 명령어 전송 함수를 만들 때 사용됩니다. 제가 이전에 BoTnLE_AT_Command_Send 함수에서 제안했던
+     방식입니다.
+  `c
+      #include <stdio.h>
+      #include <stdarg.h>
+
+      // AT 명령어를 안전하게 전송하는 래퍼 함수
+      void Send_AT_Command(const char* format, ...)
+      {
+          char tx_buffer[100];
+          va_list args;
+
+          va_start(args, format);
+          // vsnprintf를 사용하여 가변 인자를 처리
+          vsnprintf(tx_buffer, sizeof(tx_buffer), format, args);
+          va_end(args);
+
+          // UART로 전송
+          // HAL_UART_Transmit(&huart1, (uint8_t*)tx_buffer, strlen(tx_buffer), 100);
+      }
+
+      // 사용법
+      // Send_AT_Command("AT+CIPSEND=%d", 50);
+      `
+
+
+  3. 직접 구현 또는 경량 printf 라이브러리 사용
+   - `itoa` + `strcat`: 정수를 문자열로 바꾸는 itoa (비표준 함수, 컴파일러에 따라 지원 여부 다름)와 문자열을
+     합치는 strcat을 조합하여 직접 문자열을 만듭니다. 하지만 이 방법 역시 버퍼 오버플로우에 취약하고 코드가
+     지저분해져 추천하지 않습니다.
+  결론
+  > 특별한 이유가 없다면, sprintf 대신 `snprintf`를 사용하시는 것이 MCU 환경에서의 de facto standard(사실상
+  표준)입니다. 안전성과 기능성을 모두 만족하는 최고의 대안입니다.
+
+
+
+"D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\MainCommunication_App\MainCom_App.h"
+"D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\MainCommunication_App\MainCom_App.c"
+해당 파일을 읽어서 코드를 분석하고 버그가 있거나 개선점이 있으면 코드를 제시 하고 설명 해줘. 수정은 직접 할게
+
+✦ 네, 알겠습니다. 지금까지 논의한 내용을 바탕으로 작성하신 MainCom_App 코드를 최종적으로 검토하고, 마지막으로
+  개선할 점이 있는지 확인하여 코드와 함께 설명해 드리겠습니다.
+
+  먼저 파일들을 읽어서 최신 코드를 확인하겠습니다.
+
+
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ✓  ReadManyFiles Will attempt to read and concatenate files using patterns:…                      │
+ │                                                                                                   │
+ │                                                                                                   │
+ │    ### ReadManyFiles Result (Target Dir:                                                          │
+ │    `D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick`)                              │
+ │                                                                                                   │
+ │    Successfully read and concatenated content from **2 file(s)**.                                 │
+ │                                                                                                   │
+ │    **Processed Files:**                                                                           │
+ │    - `USER/App/MainCommunication_App/MainCom_App.c`                                               │
+ │    - `USER/App/MainCommunication_App/MainCom_App.h`                                               │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────╯
+✦
+  네, 최종 코드를 꼼꼼하게 검토했습니다. 이전에 논의했던 상태 머신, 명령어 파서, 핸들러 구조가 모두 잘
+  적용되어 있으며, 실제 동작을 고려한 세부적인 구현이 많이 추가되었습니다.
+
+
+  전체적으로 매우 훌륭한 코드이며, 이제는 실제 제품 수준의 코드를 만들기 위한 몇 가지 '다듬기' 작업과
+  잠재적인 문제를 예방하기 위한 개선점을 제안해 드리고자 합니다.
+
+  ---
+
+
+  1. [가장 중요] 수신 로직의 잠재적 버그 (MainCom_App_Receive_Command_String)
+  현재 수신 함수는 1바이트씩 큐에서 데이터를 읽어와서 \r을 만날 때까지 버퍼에 쌓는 방식으로 동작합니다. 이
+  방식은 Non-OS의 메인 루프(while(1))가 매우 빠르게 돌 때 문제가 발생할 수 있습니다.
+
+
+   - 문제점: PC에서 >ledpw 1 600\r 이라는 문자열을 한번에 보냈더라도, MCU의 UART는 이 데이터를 여러 개의 수신
+     인터럽트에 걸쳐 받게 될 수 있습니다. MainCom_App_Task가 너무 빨리 반복 실행되면, > 문자 하나만 큐에
+     들어온 상태에서 MainCom_App_Receive_Command_String 함수가 실행될 수 있습니다. 이 함수는 > 이후에 \r이
+     바로 들어오지 않았으므로 MAIN_COM_RX_CMD_NOTHING을 반환하고, 다음 Task 루프에서 l을 읽고, 그 다음
+     루프에서 e를 읽는 식으로 동작합니다. 이 과정에서 g_dwMainCom_App_Rx_idx가 0보다 큰 상태가 유지되지만, >
+     문자를 다시 만나지 못하면 버퍼가 초기화되지 않아 쓰레기 값이 쌓일 수 있습니다.
+   - 개선 제안: BoTnLE525 드라이버에서 구현했던 이중 타임아웃(Dual Timeout) 방식을 여기에 동일하게 적용하는
+     것이 가장 안정적입니다. 즉, "데이터가 들어오는 동안에는 계속 기다리되, 특정 시간(예: 20ms) 동안 데이터
+     수신이 멈추면 하나의 완전한 명령어 패킷이 도착한 것으로 간주"하는 방식입니다.
+  `c
+      // MainCom_App.c 상단에 define 추가
+      #define MAIN_COM_INTER_CHAR_TIMEOUT_MS 20 // 문자 수신 사이 대기 시간
+
+      static int32_t MainCom_App_Receive_Command_String(uint8_t *p_uRxBuf)
+      {
+          static uint32_t inter_char_timeout_tick = 0;
+          uint8_t temp_rx_data;
+          bool is_receiving = (g_dwMainCom_App_Rx_idx > 0);
+
+          // 큐에서 데이터 가져오기
+          if (MainCom_App_RxQue_Get(&temp_rx_data) == 0) // 데이터 수신 성공
+          {
+              if (!is_receiving)
+              {
+                  // '>'로 시작하는 첫 데이터가 아니면 무시
+                  if (temp_rx_data != '>') return MAIN_COM_RX_CMD_NOTHING;
+
+                  // 수신 시작
+                  memset(p_uRxBuf, 0, MAIN_COM_RX_BUF);
+                  g_dwMainCom_App_Rx_idx = 0;
+              }
+
+              // 버퍼에 데이터 저장 (버퍼 오버플로우 방지)
+              if (g_dwMainCom_App_Rx_idx < (MAIN_COM_RX_BUF - 1))
+              {
+                  p_uRxBuf[g_dwMainCom_App_Rx_idx++] = temp_rx_data;
+              }
+
+              // 종료 문자('\r') 확인
+              if (temp_rx_data == '\r')
+              {
+                  g_dwMainCom_App_Rx_idx = 0; // 수신 완료, 다음을 위해 인덱스 초기화
+                  return MAIN_COM_SUCCESS;
+              }
+
+              // 데이터가 들어왔으므로, 문자 간 타임아웃 갱신
+              inter_char_timeout_tick = HAL_GetTick() + MAIN_COM_INTER_CHAR_TIMEOUT_MS;
+          }
+          else // 큐에 데이터가 없음
+          {
+              if (is_receiving)
+              {
+                  // 수신 중인데 일정 시간 데이터가 더 안들어오면,
+                  // 전송이 비정상적으로 종료된 것으로 간주하고 버퍼를 리셋
+                  if (HAL_GetTick() > inter_char_timeout_tick)
+                  {
+                      g_dwMainCom_App_Rx_idx = 0; // 수신 상태 초기화
+                  }
+              }
+          }
+
+          return MAIN_COM_RX_CMD_NOTHING;
+      }
+      `
+
+  ---
+
+
+  2. [구조 개선] 상태 머신 단순화
+  현재 상태 머신은 RX_MODE와 TX_MODE로 분리되어 있습니다. 이는 명령을 받고, 처리하고, 응답을 보낸 뒤 다시
+  받는 명확한 흐름을 보여줍니다. 하지만 이 구조는 Handle_ledpw 함수가 응답 문자열을 전역
+  버퍼(g_uMainCom_App_TxBuff)에만 써놓고, 실제 전송은 다음 Task 루프의 TX_MODE에서 수행하는 것에 의존합니다.
+
+
+   - 문제점: 코드의 흐름이 여러 Task 주기에 걸쳐 나뉘어 있어 직관적이지 않고, 나중에 다른 핸들러 함수가 추가될
+      때 실수의 여지가 있습니다.
+  `c
+      // MainCom_App_Task 함수
+      void MainCom_App_Task(void)
+      {
+          // ... (INIT, CHECK_CONNECTION 상태는 동일) ...
+
+          // case MAIN_COM_STATE_CMD_RX_MODE: 와 case MAIN_COM_STATE_CMD_TX_MODE: 를 하나로 합침
+          case MAIN_COM_STATE_CMD_MODE: // 이름 변경
+              // 연결이 끊겼는지 먼저 확인
+              if (BoTnLE_Conncet_Check(&g_BLE_Drive) != BOTNLE_CON_STATE_CONECT)
+              {
+                  g_eMainCom_State = MAIN_COM_STATE_CHECK_CONNECTION;
+                  break;
+              }
+
+              // 명령어 수신 및 처리
+              dwCheck = MainCom_App_Receive_Command_String(g_uMainCom_App_RxBuff);
+              if (dwCheck == MAIN_COM_SUCCESS)
+              {
+                  dwCheck = Parse_Main_Command(g_uMainCom_App_RxBuff, MAIN_COM_RX_BUF, &g_tParsed_cmd);
+                  if (dwCheck == MAIN_COM_SUCCESS)
+                  {
+                      // Execute_Command 내부에서 응답 전송까지 모두 처리
+                      Execute_Command(&g_tParsed_cmd);
+                  }
+              }
+              break;
+          // ...
+      }
+
+      // Handle_ledpw 함수
+      static int32_t Handle_ledpw(ParsedCommand_t* cmd)
+      {
+          char tx_buf[MAIN_COM_TX_BUF]; // 지역 변수 사용
+
+          if (cmd->arg_count != 2)
+          {
+              snprintf(tx_buf, sizeof(tx_buf), "<ERROR:ledpw requires 2 arguments>\r\n");
+          }
+          else
+          {
+              int channel = cmd->args[0];
+              int current = cmd->args[1];
+              SystemControl_Cmd_LED_PowerSet((uint16_t)channel, (uint16_t)current);
+              snprintf(tx_buf, sizeof(tx_buf), "<%s %d %d>\r\n", cmd->cmd_str, channel, current);
+          }
+
+          // 핸들러 함수에서 직접 전송 함수 호출
+          MainCom_App_Send_Command_String(tx_buf);
+          return MAIN_COM_SUCCESS;
+      }
+      `
+
+  ---
+
+  ### 3. [안정성] strtok의 잠재적 문제
+
+  strtok은 내부적으로 정적 포인터를 사용하여 문자열을 기억하기 때문에, 만약 미래에 다른 기능(예: 로그
+  출력)에서도 strtok을 사용하게 되면 서로의 동작에 영향을 주어 예측 불가능한 버그를 유발할 수 있습니다.
+
+
+   - 개선 제안: strtok 대신 재진입 가능한(re-entrant) 버전인 strtok_r을 사용하는 것이 장기적으로 훨씬
+     안전합니다. strtok_r은 상태를 저장할 포인터를 추가로 인자로 받습니다.
+  `c
+      static int32_t Parse_Main_Command(uint8_t* buffer, uint32_t len, ParsedCommand_t* parsed_cmd)
+      {
+          char* context; // strtok_r의 상태를 저장할 포인터
+          char* token;
+
+          if (buffer[0] != '>') return MAIN_COM_RX_CMD_NOTHING;
+          memset(parsed_cmd, 0, sizeof(ParsedCommand_t));
+
+          // strtok 대신 strtok_r 사용
+          token = strtok_r((char*)buffer + 1, " \r", &context);
+          if (token == NULL) return MAIN_COM_RX_CMD_NOTHING;
+
+          strncpy(parsed_cmd->cmd_str, token, sizeof(parsed_cmd->cmd_str) - 1);
+
+          while (1)
+          {
+              // 두 번째 호출부터는 첫 인자로 NULL을 전달
+              token = strtok_r(NULL, " \r", &context);
+              if (token == NULL) break;
+
+              if (parsed_cmd->arg_count < MAX_CMD_ARGS)
+              {
+                  parsed_cmd->args[parsed_cmd->arg_count] = atoi(token);
+                  parsed_cmd->arg_count++;
+              }
+              else break;
+          }
+          return MAIN_COM_SUCCESS;
+      }
+      `
+
+  ### 최종 의견
+
+
+  현재 코드는 기능적으로 매우 잘 구현되어 있습니다. 위에 제안 드린 3가지 항목, 특히 1번(수신 로직 안정화)과
+  2번(상태 머신 단순화)을 적용하시면, 예외 상황에 훨씬 더 강하고 앞으로 기능을 확장하기에도 용이한 견고한
+  코드가 될 것입니다.
+
+
+  여러 번에 걸쳐 코드를 개선하고 완성도를 높이시느라 정말 수고 많으셨습니다.
+
+
+  
+╭─────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > 1. [가장 중요] 수신 로직 경우 여기서 시간을 지연 시킬 수 없어서 이렇게 구현 한거야 다른 App도 실행   │
+│    해야 하거든                                                                                          │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, 맞습니다. 제가 설명을 명확하게 하지 못했습니다. 지적하신 내용이 정확합니다.
+
+
+  Task 함수 내에서 while 루프나 HAL_Delay를 사용하여 지연을 발생시키면 다른 App들이 실행되지 못하므로
+  절대적으로 피해야 합니다. 이전 제안에서 보여드린 코드 예시가 마치 while 루프 안에서 모든 수신을 끝내야
+  하는 것처럼 보였다면 제 설명이 부족했던 것입니다.
+
+
+  사용자님의 현재 코드처럼, Task 함수는 한번 호출될 때 아주 짧은 시간 안에 자기 할 일을 끝내고 즉시 반환하는
+   것이 Non-OS 슈퍼루프 설계의 핵심입니다.
+
+  그렇다면 "시간 지연 없이" 어떻게 불안정한 수신 문제를 해결할 수 있을까요?
+
+
+  해결책은 상태 변수(`static`)를 활용하여 여러 Task 주기(cycle)에 걸쳐 진행 상황을 기억하는 것입니다. 즉,
+  현재 구현하신 방식은 매우 올바른 방향이며, 여기에 "문자 간 타임아웃"이라는 안전장치만 추가하면 됩니다.
+
+
+  아래는 지연을 전혀 발생시키지 않으면서 불안정한 통신 문제를 해결하는 수정안입니다.
+
+  ---
+
+  ### 지연 없는(Non-Blocking) 수신 로직 개선안
+
+
+  아이디어:
+  1.  명령어 수신이 시작되면(> 수신), "문자 간 타임아웃" 타이머를 설정합니다.
+  2.  Task 함수가 호출될 때마다, 수신이 진행 중인 상태에서 이 타임아웃이 지났는지 확인합니다.
+  3.  타임아웃이 지났다면, 메시지가 중간에 끊긴 것으로 간주하고 수신 버퍼를 초기화(리셋)합니다.
+  4.  큐에서 데이터를 하나 가져올 때마다 타임아웃 타이머를 계속 갱신합니다.
+
+  `MainCom_App.c` 수정 제안:
+
+
+  `c
+  // Private variables ---------------------------------------------------------
+  // ...
+  // 문자 간 타임아웃을 위한 변수 추가
+  #define MAIN_COM_INTER_CHAR_TIMEOUT_MS 50 // 50ms
+  static uint32_t g_dwInterCharTimeoutTick = 0;
+
+
+  // ...
+
+  /**
+    * @brief  명령어 문자열을 수신합니다. (Non-Blocking 및 타임아웃 적용 버전)
+    * @note   이 함수는 한번 호출될 때 큐에서 최대 1개의 데이터만 처리하며 지연을 발생시키지 않습니다.
+    */
+  static int32_t MainCom_App_Receive_Command_String(uint8_t *p_uRxBuf)
+  {
+      uint8_t temp_rx_data;
+      // g_dwMainCom_App_Rx_idx가 0보다 크면 현재 메시지를 수신 중인 상태임을 의미
+      bool is_receiving = (g_dwMainCom_App_Rx_idx > 0);
+
+      // 1. 타임아웃 확인: 메시지를 수신하던 중에 50ms 이상 새 문자가 안들어왔다면 에러로 간주하고 리셋
+      if (is_receiving && (HAL_GetTick() > g_dwInterCharTimeoutTick))
+      {
+          g_dwMainCom_App_Rx_idx = 0; // 수신 인덱스 초기화
+          is_receiving = false;
+          // 필요시 여기에 "수신 타임아웃" 에러 로그를 남길 수 있습니다.
+      }
+
+      // 2. 큐에서 데이터 가져오기 시도
+      if (MainCom_App_RxQue_Get(&temp_rx_data) != MAIN_COM_SUCCESS)
+      {
+          // 큐가 비어있으면 할 일이 없으므로 즉시 반환
+          return MAIN_COM_RX_CMD_NOTHING;
+      }
+
+      // --- 여기부터는 큐에서 데이터를 성공적으로 1바이트 가져온 경우 ---
+
+      // 3. 타임아웃 갱신: 새로운 문자를 받았으므로 타임아웃 시간을 현재 시간 기준으로 다시 설정
+      g_dwInterCharTimeoutTick = HAL_GetTick() + MAIN_COM_INTER_CHAR_TIMEOUT_MS;
+
+      if (!is_receiving)
+      {
+          // 4. 수신 시작 처리: 첫 문자가 '>'가 아니면 무시
+          if (temp_rx_data != '>')
+          {
+              return MAIN_COM_RX_CMD_NOTHING;
+          }
+          // '>'가 맞다면, 버퍼를 초기화하고 수신 시작
+          memset(p_uRxBuf, 0, MAIN_COM_RX_BUF);
+          g_dwMainCom_App_Rx_idx = 0;
+          p_uRxBuf[g_dwMainCom_App_Rx_idx++] = temp_rx_data;
+      }
+      else // is_receiving == true
+      {
+          // 5. 수신 진행 처리: 버퍼에 문자 추가
+          if (g_dwMainCom_App_Rx_idx < (MAIN_COM_RX_BUF - 1))
+          {
+              p_uRxBuf[g_dwMainCom_App_Rx_idx++] = temp_rx_data;
+          }
+          else
+          {
+              // 버퍼 오버플로우: 버퍼를 리셋하고 에러 처리
+              g_dwMainCom_App_Rx_idx = 0;
+              return MAIN_COM_SYSTEM_ERR; // 또는 오버플로우 에러 코드 정의
+          }
+
+          // 6. 수신 완료 처리: 종료 문자('\r')를 만나면 성공 반환
+          if (temp_rx_data == '\r')
+          {
+              g_dwMainCom_App_Rx_idx = 0; // 다음 수신을 위해 인덱스 리셋
+              return MAIN_COM_SUCCESS;
+          }
+      }
+
+      // 아직 '\r'을 만나지 못했으므로 "수신 중"을 의미하는 코드 반환
+      return MAIN_COM_RX_CMD_NOTHING;
+  }
+  `
+
+  ### 이 코드의 장점
+
+
+   - Non-Blocking: 이 함수는 while이나 Delay 없이 즉시 반환되므로 다른 App 실행에 전혀 영향을 주지 않습니다.
+  사용자님의 설계 의도(지연 없는 Task)를 정확히 반영하면서 안정성만 더한 코드입니다. 이 제안이 의도하신 바에
+   부합할 것입니다.
+
+╭────────────────────────────────────────────────────────────────────╮
+│  > 사람이 명령을 하나씩 칠 수도 있잖아 그걶은 딜레이가 길어지잖아  │
+╰────────────────────────────────────────────────────────────────────╯
+
+✦ 정말 좋은 지적입니다. 사람이 직접 터미널로 명령어를 한 글자씩 타이핑하는 경우를 제가 미처 고려하지
+  못했습니다. 말씀하신 대로, 50ms는 사람이 타이핑하기에는 너무 짧은 시간이라서 명령어를 입력하는 도중에
+  타임아웃이 발생하여 입력이 초기화될 것입니다.
+
+  이 문제는 "기계가 빠르게 보내는 통신"과 "사람이 느리게 입력하는 통신"을 모두 처리해야 할 때 발생하는
+  전형적인 딜레마입니다.
+
+
+  두 가지 시나리오를 모두 만족시키기 위한 가장 현실적인 해결책은 타임아웃의 목적을 바꾸고 시간을 조정하는
+  것입니다.
+
+
+   - 기존 목적: 문자(character)와 문자 사이의 간격이 아주 짧을 것이라 가정하고, 그 간격이 조금이라도 벌어지면
+     통신 오류로 판단. (50ms)
+  해결책: 타임아웃 시간 연장
+   - 장점:
+   - 단점:
+  코드의 로직은 이전에 제안 드린 Non-Blocking 방식 그대로 유지하고, 타임아웃 값만 변경하면 됩니다. 로직
+  자체가 유연하기 때문에 값만 바꿔도 두 가지 시나리오에 모두 대응할 수 있습니다.
+
+  `MainCom_App.c` 수정 제안:
+
+
+  `c
+  // 1. 타임아웃 값을 사람이 사용하기에 충분한 시간으로 변경합니다.
+  #define MAIN_COM_INTER_CHAR_TIMEOUT_MS 2000 // 2초 (또는 5000으로 5초 설정도 가능)
+
+  // Private variables ---------------------------------------------------------
+  // ...
+  static uint32_t g_dwInterCharTimeoutTick = 0;
+
+
+  // ...
+
+  /**
+    * @brief  명령어 문자열을 수신합니다. (사람의 타이핑 속도를 고려한 버전)
+    * @note   Non-Blocking 방식은 그대로 유지하며, 타임아웃 시간만 조정되었습니다.
+    */
+  static int32_t MainCom_App_Receive_Command_String(uint8_t *p_uRxBuf)
+  {
+      uint8_t temp_rx_data;
+      bool is_receiving = (g_dwMainCom_App_Rx_idx > 0);
+
+      // 1. 타임아웃 확인: 명령어 입력이 시작된 후 2초 이상 아무 입력이 없으면 초기화
+      if (is_receiving && (HAL_GetTick() > g_dwInterCharTimeoutTick))
+      {
+          g_dwMainCom_App_Rx_idx = 0; // 수신 인덱스 초기화
+      }
+
+      // 2. 큐에서 데이터 가져오기 시도
+      if (MainCom_App_RxQue_Get(&temp_rx_data) != MAIN_COM_SUCCESS)
+      {
+          return MAIN_COM_RX_CMD_NOTHING;
+      }
+
+      // --- 큐에서 데이터를 1바이트 가져온 경우 ---
+
+      // 3. 타임아웃 갱신: 키보드 입력이 한 글자라도 들어왔으므로, 타임아웃을 다시 2초로 설정
+      g_dwInterCharTimeoutTick = HAL_GetTick() + MAIN_COM_INTER_CHAR_TIMEOUT_MS;
+
+      // 4. 수신 시작 또는 진행 처리 (이하 로직은 이전 제안과 동일)
+      if (!is_receiving)
+      {
+          if (temp_rx_data != '>') return MAIN_COM_RX_CMD_NOTHING;
+
+          memset(p_uRxBuf, 0, MAIN_COM_RX_BUF);
+          g_dwMainCom_App_Rx_idx = 0;
+          p_uRxBuf[g_dwMainCom_App_Rx_idx++] = temp_rx_data;
+      }
+      else
+      {
+          if (g_dwMainCom_App_Rx_idx < (MAIN_COM_RX_BUF - 1))
+          {
+              p_uRxBuf[g_dwMainCom_App_Rx_idx++] = temp_rx_data;
+          }
+          else
+          {
+              g_dwMainCom_App_Rx_idx = 0;
+              return MAIN_COM_SYSTEM_ERR;
+          }
+
+          if (temp_rx_data == '\r')
+          {
+              g_dwMainCom_App_Rx_idx = 0;
+              return MAIN_COM_SUCCESS;
+          }
+      }
+
+      return MAIN_COM_RX_CMD_NOTHING;
+  }
+  `
+
+  ### 결론
+
+  사용자님의 날카로운 지적 덕분에 시스템의 사용성을 크게 개선할 수 있는 포인트를 발견했습니다. 위와 같이
+  타임아웃 값을 조정하는 것만으로도, 코드의 구조적 장점은 그대로 유지하면서 사람과 기계의 입력 속도 차이를
+  모두 수용하는 훨씬 더 완성도 높은 코드를 만드실 수 있습니다.
+
+  ╭────────────────────────────────────────────────────────────────────────────────────────╮
+│  > 2. [구조 개선] 상태 머신 단순화 MainCom_App_Send_Command_String() DMA로 전송 해서   │
+│    g_dwMainCom_App_Tx_Complete체크를 확인해야 하는데 어떻게 해야 하지?                 │
+╰────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 네, DMA 전송의 비동기(asynchronous) 동작을 정확히 파악하고 질문해주셨습니다. 이전에 제가 제안했던 "상태 머신
+   단순화" 방법은 이 중요한 부분을 충분히 고려하지 못한 미흡한 점이 있었습니다. 지적해주신 덕분에 훨씬 더
+  안정적인 구조에 대해 논의할 수 있게 되었습니다.
+
+
+  말씀하신 대로, MainCom_App_Send_Command_String() 함수는 DMA 전송을 '시작'만 시킬 뿐, 완료될 때까지
+  기다리지 않습니다. 따라서 핸들러 함수가 이 함수를 직접 호출하고 바로 다음 명령어를 받으려고 하면, 아직
+  이전 응답이 전송 중인 상태(g_dwMainCom_App_Tx_Complete == 1)이므로 충돌이 발생합니다.
+
+  ### 해결책: 원래의 RX/TX 상태 분리 모델 유지 및 개선
+
+
+  이 문제를 해결하는 가장 좋은 방법은, 사용자님께서 이미 구현하신 `RX_MODE`와 `TX_MODE`로 상태를 분리하는
+  모델을 그대로 유지하는 것입니다. 이 구조는 Non-OS 환경에서 DMA와 같은 비동기 I/O를 처리하는 매우
+  표준적이고 훌륭한 패턴입니다.
+
+  대신, 현재 코드의 상태 전이(State Transition) 로직에 있는 미묘한 버그를 수정하여 이 모델을 완성시키는
+  방법을 제안해 드리겠습니다.
+
+
+   - 현재 코드의 잠재적 문제:
+   - 개선 방향:
+  개선된 상태 머신 코드 제안
+  `MainCom_App.c`의 `MainCom_App_Task` 함수 수정 제안:
+
+
+  `c
+  void MainCom_App_Task(void)
+  {
+      int32_t dwCheck = 0;
+
+      switch(g_eMainCom_State)
+      {
+      // ... INIT, CHECK_CONNECTION 상태는 이전과 거의 동일 ...
+      case MAIN_COM_STATE_INIT:
+          // ...
+          break;
+      case MAIN_COM_STATE_CHECK_CONNECTION:
+          // ...
+          break;
+
+      case MAIN_COM_STATE_CMD_RX_MODE:
+          // 역할: 오직 새로운 명령어를 수신하고, 파싱하고, 응답 버퍼를 준비하는 역할만 수행
+
+          // 1. 연결 상태 확인
+          if (BoTnLE_Conncet_Check(&g_BLE_Drive) != BOTNLE_CON_STATE_CONECT)
+          {
+              g_eMainCom_State = MAIN_COM_STATE_CHECK_CONNECTION;
+              break;
+          }
+
+          // 2. 새로운 명령어 수신
+          dwCheck = MainCom_App_Receive_Command_String(g_uMainCom_App_RxBuff);
+          if (dwCheck == MAIN_COM_SUCCESS)
+          {
+              // 3. 파싱 및 핸들러 호출
+              if (Parse_Main_Command(g_uMainCom_App_RxBuff, MAIN_COM_RX_BUF, &g_tParsed_cmd) ==
+  MAIN_COM_SUCCESS)
+              {
+                  // Execute_Command는 전역 TX 버퍼(g_uMainCom_App_TxBuff)에 응답 문자열을 준비만 함
+                  if (Execute_Command(&g_tParsed_cmd) == MAIN_COM_SUCCESS)
+                  {
+                      // 4. 응답이 준비되었으므로, 이제 TX_MODE로 전환하여 전송을 시작함
+                      g_eMainCom_State = MAIN_COM_STATE_CMD_TX_MODE;
+                  }
+              }
+          }
+          break;
+
+      case MAIN_COM_STATE_CMD_TX_MODE:
+          // 역할: 준비된 응답을 전송하고, DMA 전송이 완료되기를 기다리는 역할
+
+          // 1. UART TX가 사용 가능한지 (이전 DMA가 끝났는지) 확인
+          if (g_dwMainCom_App_Tx_Complete == 0)
+          {
+              // 2. 전송 시작
+              dwCheck = MainCom_App_Send_Command_String((const char *)g_uMainCom_App_TxBuff);
+              if (dwCheck == MAIN_COM_SUCCESS)
+              {
+                  // 전송이 성공적으로 '시작'됨.
+                  // g_dwMainCom_App_Tx_Complete 플래그는 Send 함수 내부에서 1로 설정됨.
+                  // 이제 이 플래그가 0이 될 때까지 기다려야 함.
+              }
+              else
+              {
+                  // 전송 시작 실패 시 에러 처리 또는 재시도 로직
+              }
+          }
+
+          // 3. 전송 완료 확인
+          // g_dwMainCom_App_Tx_Complete 플래그는 TX 완료 인터럽트 핸들러에서 0으로 바뀜
+          if (g_dwMainCom_App_Tx_Complete == 0)
+          {
+              // 4. 전송이 완전히 끝났으므로, 다시 명령어를 수신하는 RX_MODE로 복귀
+              g_eMainCom_State = MAIN_COM_STATE_CMD_RX_MODE;
+          }
+          // 만약 플래그가 1이라면, 아직 전송 중이므로 다음 Task 주기까지 TX_MODE에 머무름
+          break;
+
+      default:
+          break;
+      }
+  }
+  `
+
+  ### 결론
+
+   - RX/TX 상태 분리는 올바른 설계: DMA와 같은 비동기 처리를 할 때, 명령을 처리하는 상태와 전송 완료를
+     기다리는 상태를 분리하는 것은 매우 안정적이고 효과적인 방법입니다.
+  위 제안 코드는 사용자님의 기존 구조를 존중하면서, 상태 전이 로직의 버그를 수정한 것입니다. 이 구조를
+  기반으로 개발을 진행하시면 안정적인 통신 어플리케이션을 완성하실 수 있을 것입니다.
+
+
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  > case MAIN_COM_STATE_CMD_TX_MODE: 코드가 문제가 있어 if (g_dwMainCom_App_Tx_Complete == 0) 두번 채크   │
+│    하는데... 다음에 올때 MAIN_COM_STATE_CMD_TX_COMPLETE_MODE가 있어야 하겠는데                           │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+✦ 정확하십니다. 제가 제시한 TX_MODE 코드는 다시 보니 논리적인 버그가 있습니다. 지적하신 대로, 전송이 완료된 후
+   다시 TX_MODE로 진입했을 때, g_dwMainCom_App_Tx_Complete == 0 조건을 만족하여 이전에 보냈던 내용을 다시 한번
+   전송하게 되는 무한 재전송 루프에 빠질 수 있습니다.
+
+
+  이 문제를 해결하기 위한 `MAIN_COM_STATE_CMD_TX_COMPLETE_MODE` 같은 추가 상태가 필요하겠다는 사용자님의
+  생각이 완벽한 해결책입니다. 각 상태가 하나의 명확한 책임만 갖도록 분리하는 것이 상태 머신을 가장
+  안정적으로 설계하는 방법입니다.
+
+  사용자님의 아이디어를 바탕으로, 버그를 수정한 최종 상태 머신 코드를 제안해 드리겠습니다.
+
+  ---
+
+
+  1. 상태(State) 재정의 (MainCom_App.h)
+  `c
+  typedef enum
+  {
+    MAIN_COM_STATE_INIT,
+    MAIN_COM_STATE_INIT_FAIL,
+    MAIN_COM_STATE_CHECK_CONNECTION,
+
+    MAIN_COM_STATE_CMD_RX_MODE,           // 1. 명령어 수신 및 응답 준비 상태
+    MAIN_COM_STATE_CMD_TX_START_MODE,     // 2. 응답 전송을 '시작'하는 상태
+    MAIN_COM_STATE_CMD_TX_WAIT_MODE,      // 3. DMA 전송이 '완료'되기를 기다리는 상태
+
+    MAIN_COM_STATE_MAX
+  } MainCom_State_t;
+  `
+  (기존 TX_MODE를 TX_START_MODE와 TX_WAIT_MODE로 분리했습니다.)
+
+  ---
+
+  ### 2. 개선된 상태 머신 로직 (MainCom_App.c)
+
+
+  이제 각 상태는 하나의 명확한 역할만 수행하게 됩니다.
+
+  `MainCom_App.c`의 `MainCom_App_Task` 함수 수정 제안:
+
+  `c
+  void MainCom_App_Task(void)
+  {
+      int32_t dwCheck = 0;
+
+      switch(g_eMainCom_State)
+      {
+      // ... (INIT, CHECK_CONNECTION 상태는 동일) ...
+
+      case MAIN_COM_STATE_CMD_RX_MODE:
+          // 역할: 새로운 명령어를 수신하고, 파싱하고, 응답 버퍼(g_uMainCom_App_TxBuff)를 준비합니다.
+
+          // ... (연결 확인 로직) ...
+
+          dwCheck = MainCom_App_Receive_Command_String(g_uMainCom_App_RxBuff);
+          if (dwCheck == MAIN_COM_SUCCESS)
+          {
+              if (Parse_Main_Command(...) == MAIN_COM_SUCCESS)
+              {
+                  if (Execute_Command(...) == MAIN_COM_SUCCESS)
+                  {
+                      // 응답이 g_uMainCom_App_TxBuff에 준비되었으므로,
+                      // 전송을 '시작'하는 상태로 전환합니다.
+                      g_eMainCom_State = MAIN_COM_STATE_CMD_TX_START_MODE;
+                  }
+              }
+          }
+          break;
+
+      case MAIN_COM_STATE_CMD_TX_START_MODE:
+          // 역할: UART TX가 비어있으면, 준비된 응답의 전송을 '단 한번만' 시작합니다.
+
+          if (g_dwMainCom_App_Tx_Complete == 0)
+          {
+              dwCheck = MainCom_App_Send_Command_String((const char *)g_uMainCom_App_TxBuff);
+              if (dwCheck == MAIN_COM_SUCCESS)
+              {
+                  // DMA 전송이 성공적으로 '시작'되었습니다.
+                  // 이제 전송이 '완료'되기를 기다리는 상태로 즉시 전환합니다.
+                  g_eMainCom_State = MAIN_COM_STATE_CMD_TX_WAIT_MODE;
+              }
+              // else: 전송 시작 실패 시 에러 처리
+          }
+          // 만약 TX가 바쁘다면(g_dwMainCom_App_Tx_Complete == 1),
+          // 아무것도 하지 않고 다음 Task 주기에서 다시 시도합니다.
+          break;
+
+      case MAIN_COM_STATE_CMD_TX_WAIT_MODE:
+          // 역할: DMA 전송이 완료되기를 기다립니다. (g_dwMainCom_App_Tx_Complete 플래그 확인)
+          // 이 상태에서는 절대로 새로운 전송을 시작하지 않습니다.
+
+          if (g_dwMainCom_App_Tx_Complete == 0)
+          {
+              // TX 완료 콜백 인터럽트가 발생하여 플래그가 0으로 바뀌었습니다.
+              // 전송이 끝났으므로, 다음 명령어를 받기 위해 RX_MODE로 안전하게 복귀합니다.
+              g_eMainCom_State = MAIN_COM_STATE_CMD_RX_MODE;
+          }
+          // 플래그가 1이면, 아직 전송 중이므로 아무것도 하지 않고 상태를 유지합니다.
+          break;
+
+      default:
+          break;
+      }
+  }
+  `
+
+  ### 결론
+
+  사용자님께서 직접 버그를 찾아내시고 새로운 상태 추가라는 정확한 해결책까지 제시해주신 덕분에, 논리적으로
+  완벽하고 매우 안정적인 상태 머신 구조를 완성할 수 있게 되었습니다.
+
+  -   RX 상태: 수신 및 처리, 응답 준비
+  -   TX 시작 상태: 전송 시작
+  -   TX 대기 상태: 전송 완료 대기
+
+
+  이렇게 각 상태의 역할을 명확하게 분리하는 것이 복잡한 비동기 로직을 다루는 가장 좋은 방법입니다. 훌륭한
+  지적이었습니다.
+
+
+"D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\MainCommunication_App\MainCom_App.h"
+"D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick\USER\App\MainCommunication_App\MainCom_App.c"
+해당 파일을 읽어서 코드를 검토 해줘, 개선점이나 수정 사항이 있으면 제시 하고 설명 해줘 수정은 내가 할게.
+
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ✓  ReadManyFiles Will attempt to read and concatenate files using patterns:…                      │
+ │                                                                                                   │
+ │                                                                                                   │
+ │    ### ReadManyFiles Result (Target Dir:                                                          │
+ │    `D:\Project\INCLIX_F-1\FW\Work\non_OS\IDDD_FW_FUNC_Test_Systick`)                              │
+ │                                                                                                   │
+ │    Successfully read and concatenated content from **2 file(s)**.                                 │
+ │                                                                                                   │
+ │    **Processed Files:**                                                                           │
+ │    - `USER/App/MainCommunication_App/MainCom_App.c`                                               │
+ │    - `USER/App/MainCommunication_App/MainCom_App.h`                                               │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────╯
+✦
+  코드 검토가 완료되었습니다. MainCom_App.c와 MainCom_App.h 파일의 전반적인 구조는 상태 머신을 기반으로 잘
+  작성되었으며, 명령어 처리 방식도 확장성을 고려한 좋은 설계입니다. 몇 가지 개선 가능한 점들을 아래에
+  정리했습니다.
+
+
+  코드 검토 및 개선 제안
+  1. 전역 변수 관리
+  `c
+      // 예시
+      typedef struct {
+          Main_Com_App_Rx_Que_t rx_que;
+          BoTnLE523_Drv_t       ble_driver;
+          // ... 다른 전역 변수들 ...
+          MainCom_State_t       state;
+      } MainCom_Context_t;
+
+      static MainCom_Context_t g_mainComContext;
+      `
+
+
+  2. MainCom_App_Task 상태 머신 로직
+  3. 명령어 수신 (MainCom_App_Receive_Command_String)
+  4. 명령어 파싱 (Parse_Main_Command)
+  5. 명령어 핸들러 (Handle_ledpw) 설계
+  6. 코드 정리
+  위에 제안된 사항들은 코드의 안정성, 가독성, 유지보수성을 더욱 향상시키기 위한 권장 사항입니다. 직접 코드를
+   수정하신다고 하셨으니, 이 내용들을 참고하여 적용 여부를 판단하시면 좋겠습니다.
+

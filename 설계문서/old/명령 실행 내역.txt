@@ -1,0 +1,215 @@
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\설계문서"
+의 *.txt 파일이 지금까지 진행 한 내용이야 검토 하고 완료 되면 검토 완료라고 해줘 
+
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L3_Application"
+방금 검토한 내용으로 진행한 코딩 내용이야, 해당 내용도 검토 하고 검토가 완료 되면 검토 완료라고 해줘
+해당 폴더 파일만 검토해 전체 소스 검토 하지 말고.
+
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\SequenceManager_Interface.h"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\SequenceManager_Interface.c"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L3_Application\SequenceManager_App.h"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L3_Application\SequenceManager_App.c"
+시퀀스 인터페이스와 시퀀스 App을 파일 처럼 작성 했는데, 동작 구현을 어떻게 하는 것이 좋을까? 코드를 제시 하고 설명 해줘 수정은 내가 직접 할게 
+
+typedef enum
+{
+  SQ_DISP_STATE_IDLE,
+  SQ_DISP_STATE_WAIT_CODECHIP,
+  SQ_DISP_STATE_WAIT_CASSETTE,
+  SQ_DISP_STATE_WAIT_SAMPLE,
+  SQ_DISP_STATE_INCUBATING,
+  SQ_DISP_STATE_ANALYZING,
+  SQ_DISP_STATE_SHOW_RESEULT,
+  
+  SQ_DISP_STATE_MAX
+}SqDispState_t;
+
+
+
+typedef enum
+{
+  RES_STATE_NEG,
+  RES_STATE_POS,
+  RES_STATE_OFF,
+  
+  RES_MAX
+}ResultDispState_t;
+
+static int32_t Flu_A_Result_Display_Run(uint32_t dwPosnNeg);
+static int32_t Flu_B_Result_Display_Run(uint32_t dwPosnNeg);
+static int32_t COVID_Result_Display_Run(uint32_t dwPosnNeg);
+
+
+static int32_t HandleState_Idle(SqManCmd_t *p_RunCmd);
+static int32_t HandleState_WaitCodeChip(SqManCmd_t *p_RunCmd);
+static int32_t HandleState_WaitCassette(SqManCmd_t *p_RunCmd);
+static int32_t HandleState_WaitSample(SqManCmd_t *p_RunCmd);
+static int32_t HandleState_Incubating(SqManCmd_t *p_RunCmd);
+static int32_t HandleState_Analyzing(SqManCmd_t *p_RunCmd);
+static int32_t HandleState_ShowResult(SqManCmd_t *p_RunCmd);
+
+
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\SequenceManager_Interface.h"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\SequenceManager_Interface.c"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L3_Application\SequenceManager_App.h"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L3_Application\SequenceManager_App.c"
+니가 요구한 수정 사항을 적용 하고 생락된 내용을 추가해서 코딩을 완료 했어 검토 하고 수정 사항이 있으면 제시 하고 설명 해줘 수정은 내가 직접 할게
+
+
+
+
+
+    // 1. [수정] 현재 상태에 따라 큐 대기 시간을 결정
+    if( (g_current_state == SQ_STATE_WAIT_CODE_CHIP) || (g_current_state == SQ_STATE_WAIT_CASSETTE)
+        || (g_current_state == SQ_STATE_WAIT_SAMPLE) )
+    {
+      
+    }
+
+#define SQ_IDLE_TIMEOUT_MIN        0
+#define SQ_CODECHIP_TIMEOUT_MIN    5
+#define SQ_CASSETTE_TIMEOUT_MIN    5
+#define SQ_SAMPLE_TIMEOUT_MIN      5
+#define SQ_INCUBAT_TIMEOUT_MIN     5
+#define SQ_ANALY_TIMEOUT_MIN       0
+#define SQ_RESEULT_TIMEOUT_MIN     0
+
+
+      if( (g_current_state == SQ_STATE_WAIT_CODE_CHIP) ||
+          (g_current_state == SQ_STATE_WAIT_CASSETTE)  ||
+          (g_current_state == SQ_STATE_WAIT_SAMPLE)    )
+      {
+        g_state_timer_ms = g_state_timer_ms + 50;
+        if( g_state_timer_ms >= STATE_TIMEOUT_MS)
+        {
+          // [State Transition] IDLE 상태로 복귀
+           g_current_state = SQ_STATE_IDLE;
+           Sq_Display_Run(SQ_DISP_STATE_IDLE);
+           g_state_timer_ms = 0; // 타이머 초기화
+           
+          // [Action] 타임아웃 발생! SystemControl에 알려서 전원 OFF 절차 시작
+          // SystemControl_SendCmd(SYS_CMD_AUTO_POWER_OFF); // (예시)
+        }
+
+
+
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\SystemControl_Interface.h"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\SystemControl_Interface.c"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L3_Application\SystemControl_App.h"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L3_Application\SystemControl_App.c"
+SystemControl_App의 코드를 작성 할거야, InputCmd_Process()를 작성 할건데, 코드를 어떻게 작성하면 될지 코드를 제시하고 설명 해줘
+수정은 내가 직접 할거야
+
+     if ((BtnEvent_t)tGetCmd.dwData[0] == BTN_EVENT_SHORT_PRESS)
+     {
+       
+     }
+     else if((BtnEvent_t)tGetCmd.dwData[0] == BTN_EVENT_LONG_PRESS)
+     {
+       
+     }
+     else if((BtnEvent_t)tGetCmd.dwData[0] == BTN_EVENT_RELEASE)
+     {
+       
+     }
+     else
+     {
+       
+     }
+
+
+방금 제시해준 코드를 적용 하려고 하니, 이전에 작성한 
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\SequenceManager_Interface.h"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\SequenceManager_Interface.c"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L3_Application\SequenceManager_App.h"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L3_Application\SequenceManager_App.c"
+코드를 수정 해야 할것 같은데 너는 어떻게 할거니? 제시 해줄래? 수정은 내가 직접할게
+
+
+
+        // 짧게 눌렸을 때: 현재 시퀀스 상태를 확인하여 동작을 결정
+        SystemData_Read(IDDD_DBA_REG_ADDRESS_RAM_SQ_STA, &dwCurrentSqState);
+        
+        if(dwCurrentSqState == staSQ_SMPL_IN)
+        {
+          // 샘플 주입 대기 상태에서 버튼이 눌리면 -> 인큐베이션 시작
+          SequenceManager_SendCmd(SEQ_CMD_START_SEQUENCE, NULL);
+        }
+        else if(staSQ_IDLE)
+        {
+          // IDLE 상태에서 버튼이 눌리면 -> 새로운 시퀀스 시작
+          SequenceManager_SendCmd(SEQ_CMD_START_SEQUENCE, NULL);
+        }
+        
+        // 그 외 다른 상태에서는 Short Press를 무시
+
+
+static int32_t Input_CassetteInertRemove_Action(InputCmd_t *p_cmd);
+static int32_t Input_BLE_Link_Action(InputCmd_t *p_cmd);
+
+
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L1_Drive\L1_01_Component\L1_01_05_HS_Button_Drv\HS_Button_Drv.c"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L1_Drive\L1_01_Component\L1_01_05_HS_Button_Drv\HS_Button_Drv.h"
+을 검토 하고, 
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\SystemControl_Interface.h"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\SystemControl_Interface.c"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L3_Application\SystemControl_App.h"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L3_Application\SystemControl_App.c"
+을 검토해서 InputCmd_Process()에 대해 다시 확인 해줘 코드를 수정 했어
+
+
+
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L0_Common"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L1_Drive"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L3_Application"
+해당 폴더의 파일들만 검토해, 검토가 끝나면 검토 완료라고 해, 해당 폴더 파일만 검토하거 연결된 다른 파일은 검토 하지 마.
+코딩은 검토한 소스를 기반으로 코딩을 작성 할 거야.
+
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\설계문서\20250909_진행사항.txt"
+해당 내용으로 일일 업무보고를 할건데 내용을 400자 정도로 정리 해줘  
+
+
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\설계문서\20250910_진행사항.txt"
+해당 내용으로 일일 업무보고를 할건데 내용을 400자 정도로 정리 해줘  
+
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\설계문서\20250911_진행사항.txt"
+해당 내용으로 일일 업무보고를 할건데 내용을 400자 정도로 정리 해줘  
+
+------------------------------
+
+
+
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\SystemData.h"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\SystemData.c"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\Storage_Interface.h"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\Storage_Interface.c"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L3_Application\Storage_App.c"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L3_Application\Storage_App.h"
+EEPROM에 저정 되는 Setting 데이터는 SystemData.c의 g_rom_cache[]로 로딩 되어야 하는데
+Storage 관련 인터페이스는 Storage_Interface.c에 구현 되어야 한다. 어떻게 코딩 하는 것에 좋은지 코드를 제시 해주고 설명 해줘 
+설명을 보고 내가 직접 수정 할게
+
+
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\SystemData.h"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\SystemData.c"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\Storage_Interface.h"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\Storage_Interface.c"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L3_Application\Storage_App.c"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L3_Application\Storage_App.h"
+내용을 제시한 코드로 수정 했어 검토 해보고 수정 내용을 다시 제시하면서 설명 해줘 수정은 내가 직접 할게
+
+
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\Storage_Interface.h"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L2_Interface\Storage_Interface.c"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L3_Application\Storage_App.c"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\L3_Application\Storage_App.h"
+검토하고 수정사항에 대해서 코드를 제시 하고 설명 해줘 수정은 내가 직접 할게
+
+
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\User_Main.h"
+"D:\Project\INCLIX_F-1\FW\Work\IDDD_FW_FUNC_Test_FreeRTOS_M\USER\User_Main.c"
+검토 하고 누락되었거나 추가 되어야 하는 코드나 수정 되어야 하는 코드가 있으면 제시 하고 설명 해줘 수정은 내가 직접 한다.
+
+
