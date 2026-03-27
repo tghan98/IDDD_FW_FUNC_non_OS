@@ -33,7 +33,7 @@
 
 #define ANALYSIS_CMD_QUE_SZ             10
 #define ANALYSIS_OVER_SCAN_CNT          6
-#define ANALYSIS_TRASH_DATA_CNT         3 // ������ ������ ���� ����
+#define ANALYSIS_TRASH_DATA_CNT         3 // ������ ������ ���� ����
 #define ANALYSIS_APP_ERR                HW_Error_Analysis
 
 
@@ -82,10 +82,10 @@ int compare(const void* a,const void* b);
 /*Function -------------------------------------------------------------------*/
 
 /**
-  * @brief  �½�ũ�� ť�� �����մϴ�. L2 �������̽����� ȣ��  
-  * @param  priority: ������ �½�ũ�� �켱����, stack_size_words: �½�ũ�� �Ҵ��� ���� ũ�� (���� ����): 
+  * @brief  �½�ũ�� ť�� �����մϴ�. L2 �������̽����� ȣ��  
+  * @param  priority: ������ �½�ũ�� �켱����, stack_size_words: �½�ũ�� �Ҵ��� ���� ũ�� (���� ����): 
   * @param  line: 
-  * @retval 0: ����, �� ��: ����
+  * @retval 0: ����, �� ��: ����
   */
 int32_t Analy_App_init(void)
 {
@@ -103,10 +103,9 @@ int32_t Analy_App_init(void)
 
 //--------------------------------------------------------------------------------
 /**
-  * @brief  This 
-  * @param  file: 
-  * @param  line: 
-  * @retval None
+  * @brief  Analysis App 상태 머신 Task 함수. 주기적으로 호출되며 명령 수신, 스캔 시작, 완료 확인을 순서대로 처리한다.
+  * @param  None
+  * @retval ANALYSIS_SUCCESS: 처리 완료, ANALYSIS_BUSY: 처리 중, ANALYSIS_QUE_EMPTY: 대기 중
   */
 int32_t Analy_App_Task(void)
 {
@@ -120,7 +119,7 @@ int32_t Analy_App_Task(void)
   case ANALY_STATE_INIT:
     
     g_eAnalysisState = ANALY_STATE_CMD_WAIT;
-    //IDDD_ADC_Manager_Init();
+    IDDD_ADC_Manager_Init();
     
     break;
     
@@ -145,7 +144,7 @@ int32_t Analy_App_Task(void)
     if(dwCheck == ANALYSIS_SUCCESS)
     {
        //ANALYSIS_APP_ERR(1);
-       g_eAnalysisState = ANALY_STATE_SINGLE_SCAN_WAIT; // ��� ���·� ����
+       g_eAnalysisState = ANALY_STATE_SINGLE_SCAN_WAIT; // ��� ���·� ����
     }
     if(dwCheck != ANALYSIS_BUSY)
     {
@@ -164,7 +163,7 @@ int32_t Analy_App_Task(void)
     if(dwCheck == ANALYSIS_SUCCESS)
     {
       //ANALYSIS_APP_ERR(1);
-      // ���� �� ��� Put �� ���� ����
+      // ���� �� ��� Put �� ���� ����
       tRunCmd.tCmdType = AnalysisReceiveCmd_Single_Complete;
       tRunCmd.payload.ReceiveData = tReceiveData;
       
@@ -173,12 +172,12 @@ int32_t Analy_App_Task(void)
     }
     else if(dwCheck != ANALYSIS_BUSY)
     {
-      // ���� ó��
+      // ���� ó��
       ANALYSIS_APP_ERR(dwCheck);
       g_eAnalysisState = ANALY_STATE_CMD_WAIT;
     }
     
-    // ANALYSIS_BUSY �����̸� ���� Task �ֱ⿡�� �ٽ� üũ
+    // ANALYSIS_BUSY �����̸� ���� Task �ֱ⿡�� �ٽ� üũ
     
     break;
     
@@ -193,42 +192,9 @@ int32_t Analy_App_Task(void)
 }
 
 /**
-  * @brief  This 
-  * @param  file: 
-  * @param  line: 
-  * @retval None
-  */
-
-
-//------------------------------------------------------------------------------
-/**
-  * @brief  This 
-  * @param  file: 
-  * @param  line: 
-  * @retval None
-  */
-
-/**
-  * @brief  This 
-  * @param  file: 
-  * @param  line: 
-  * @retval None
-  */
-
-
-//------------------------------------------------------------------------------
-/**
-  * @brief  This 
-  * @param  file: 
-  * @param  line: 
-  * @retval None
-  */
-
-/**
-  * @brief  This 
-  * @param  file: 
-  * @param  line: 
-  * @retval None
+  * @brief  단일 스캔 시작 함수. ADC가 IDLE 상태일 때 타이머, PWM, LED, ADC DMA를 설정하고 측정을 시작한다.
+  * @param  p_ResourcesData: 스캔에 필요한 파라미터 (스캔 횟수, LED 전류, 타이밍 등)
+  * @retval ANALYSIS_SUCCESS: 시작 성공, ANALYSIS_BUSY: ADC 사용 중, 그 외: 에러 코드
   */
 static int32_t AnalySis_Single_Scan_Start(Analysis_RunCmd_ResourcesData_t *p_ResourcesData)
 {
@@ -259,8 +225,8 @@ static int32_t AnalySis_Single_Scan_Start(Analysis_RunCmd_ResourcesData_t *p_Res
     dwCheck = IDDD_TRF_Timer_Config(&htim3, p_ResourcesData->wLED_ON_Time, p_ResourcesData->wADC_Trigger_Time);
     if(dwCheck) return dwCheck;
     
-    //IDDD_TRF_PWM_Channel_Enanle();
-    //IDDD_TRF_PWM_Start();
+    IDDD_TRF_PWM_Channel_Enanle();
+    IDDD_TRF_PWM_Start();
     
     dwCheck = IDDD_LED_Current_Set(p_ResourcesData->wLED_Current);
     if(dwCheck) return dwCheck;
@@ -268,11 +234,9 @@ static int32_t AnalySis_Single_Scan_Start(Analysis_RunCmd_ResourcesData_t *p_Res
     IDDD_LED_Channel_Select(p_ResourcesData->dwOPT_CH);
     IDDD_PD_ADC_Channel_Select(p_ResourcesData->dwOPT_CH);
     
-    //IDDD_TRF_PWM_Start();
-    
-    //dwCheck = IDDD_ADC_Manager_Start_DMA(g_analysis_scan_data_buf, 
-    //(p_ResourcesData->wScanCnt + ANALYSIS_OVER_SCAN_CNT));
-    //if(dwCheck) return dwCheck;
+    dwCheck = IDDD_ADC_Manager_Start_DMA(g_analysis_scan_data_buf, 
+    (p_ResourcesData->wScanCnt + ANALYSIS_OVER_SCAN_CNT));
+    if(dwCheck) return dwCheck;
     //dwCheck = IDDD_ADC_Manager_Start_DMA_NonInitRun(g_analysis_scan_data_buf, 10);
     //if(dwCheck) return dwCheck;
     
@@ -285,10 +249,10 @@ static int32_t AnalySis_Single_Scan_Start(Analysis_RunCmd_ResourcesData_t *p_Res
 
 
 /**
-  * @brief  This 
-  * @param  file: 
-  * @param  line: 
-  * @retval None
+  * @brief  단일 스캔 완료 확인 함수. DMA 변환 완료 여부를 확인하고, 완료 시 PWM/LED를 정지하고 데이터를 정렬하여 결과 버퍼에 저장한다.
+  * @param  p_ResourcesData: 스캔 파라미터 (스캔 횟수, 채널 정보 등)
+  * @param  p_ReceiveData: 결과 데이터를 저장할 출력 버퍼
+  * @retval ANALYSIS_SUCCESS: 완료, ANALYSIS_BUSY: 변환 진행 중, ADC_MAN_SYSTEM_ERR: 상태 오류
   */
 static int32_t AnalySis_Single_Scan_CheckComplete(Analysis_RunCmd_ResourcesData_t *p_ResourcesData,
                                                   Analysis_RunCmd_ReceiveData_t   *p_ReceiveData)
@@ -304,22 +268,22 @@ static int32_t AnalySis_Single_Scan_CheckComplete(Analysis_RunCmd_ResourcesData_
     IDDD_PD_ADC_Channel_Select(OPT_PD_ADC_CH_REG);
  
     p_ReceiveData->dwOPT_CH = p_ResourcesData->dwOPT_CH;
-    p_ReceiveData->dwDataCnt = p_ResourcesData->wScanCnt; // ���� ��ȿ ������ ����
+    p_ReceiveData->dwDataCnt = p_ResourcesData->wScanCnt; // ���� ��ȿ ������ ����
     
     qsort(g_analysis_scan_data_buf, (p_ResourcesData->wScanCnt + ANALYSIS_OVER_SCAN_CNT),
           sizeof(uint32_t), compare);
     
     for(dwCnt = 0; dwCnt < p_ReceiveData->dwDataCnt ; dwCnt++)
     {
-      // �̻�ġ�� ������ �����͸� ���� (��: 3�� ����)
+      // �̻�ġ�� ������ �����͸� ���� (��: 3�� ����)
       p_ReceiveData->dwScanDataBuf[dwCnt] = g_analysis_scan_data_buf[dwCnt + ANALYSIS_TRASH_DATA_CNT];
     }
     
     dwCheck = ANALYSIS_SUCCESS;
   }
-  else if (dwCheck == ADC_MAN_NOT_READY) // ���� ���� ���� ���
+  else if (dwCheck == ADC_MAN_NOT_READY) // ���� ���� ���� ���
   {
-    // ANALYSIS_BUSY�� ��ȯ�Ͽ� ��� ���¸� �����մϴ�.
+    // ANALYSIS_BUSY�� ��ȯ�Ͽ� ��� ���¸� �����մϴ�.
     dwCheck = ANALYSIS_BUSY;
   }
   
@@ -327,10 +291,10 @@ static int32_t AnalySis_Single_Scan_CheckComplete(Analysis_RunCmd_ResourcesData_
 }
 //------------------------------------------------------------------------------
 /**
-  * @brief  This 
-  * @param  file: 
-  * @param  line: 
-  * @retval None
+  * @brief  qsort용 uint32_t 오름차순 비교 함수.
+  * @param  a: 비교할 첫 번째 값 포인터
+  * @param  b: 비교할 두 번째 값 포인터
+  * @retval -1: a < b, 0: a == b, 1: a > b
   */
 int compare(const void* a,const void* b)
 {
@@ -345,20 +309,12 @@ int compare(const void* a,const void* b)
 }
 
 
-/**
-  * @brief  This 
-  * @param  file: 
-  * @param  line: 
-  * @retval None
-  */
-
 //------------------------------------------------------------------------------
 //static Anlysis_App_Que_t g_tAnalysisCmdQueHandle; static Anlysis_App_Que_t g_tAnalysisReceiveHandle;
 
 /**
-  * @brief  This 
-  * @param  file: 
-  * @param  line: 
+  * @brief  명령 큐 및 수신 큐를 초기화한다. Head, Tail, 카운트를 모두 0으로 설정한다.
+  * @param  None
   * @retval None
   */
 static void Analysis_Que_Init(void)
@@ -377,10 +333,9 @@ static void Analysis_Que_Init(void)
 
 
 /**
-  * @brief  This 
-  * @param  file: 
-  * @param  line: 
-  * @retval None
+  * @brief  명령 큐에 명령을 삽입한다. 외부에서 단일 스캔 실행 등의 명령을 전달할 때 사용한다.
+  * @param  p_tPutCmd: 삽입할 명령 구조체 포인터
+  * @retval 0: 성공, ANALYSIS_SYSTEM_ERR: NULL 입력, ANALYSIS_QUE_FULL: 큐 가득 참
   */
 int32_t Analysis_Cmd_Put(AnalysisCmd_t *p_tPutCmd)
 {
@@ -399,10 +354,9 @@ int32_t Analysis_Cmd_Put(AnalysisCmd_t *p_tPutCmd)
 }
 
 /**
-  * @brief  This 
-  * @param  file: 
-  * @param  line: 
-  * @retval None
+  * @brief  명령 큐에서 명령을 꺼낸다. Task 함수 내부에서 다음 처리할 명령을 가져올 때 사용한다.
+  * @param  p_tGetCmd: 꺼낸 명령을 저장할 구조체 포인터
+  * @retval ANALYSIS_SUCCESS(0): 성공, ANALYSIS_SYSTEM_ERR: NULL 입력, ANALYSIS_QUE_EMPTY: 큐 비어 있음
   */
 int32_t Analysis_Cmd_Get(AnalysisCmd_t *p_tGetCmd)
 {
@@ -427,10 +381,9 @@ int32_t Analysis_Cmd_Get(AnalysisCmd_t *p_tGetCmd)
 }
 
 /**
-  * @brief  This 
-  * @param  file: 
-  * @param  line: 
-  * @retval None
+  * @brief  명령 큐에 대기 중인 명령 개수를 반환한다.
+  * @param  None
+  * @retval 현재 큐에 들어 있는 명령 수
   */
 int32_t Analysis_CmdQue_IsDataCnt(void)
 {
@@ -439,10 +392,9 @@ int32_t Analysis_CmdQue_IsDataCnt(void)
 
 
 /**
-  * @brief  This 
-  * @param  file: 
-  * @param  line: 
-  * @retval None
+  * @brief  스캔 결과를 수신 큐에 삽입한다. 스캔 완료 후 결과 데이터를 외부로 전달하기 위해 사용한다.
+  * @param  p_tPutCmd: 삽입할 결과 구조체 포인터
+  * @retval 0: 성공, ANALYSIS_SYSTEM_ERR: NULL 입력, ANALYSIS_QUE_FULL: 큐 가득 참
   */
 int32_t Analysis_Receive_Put(AnalysisCmd_t *p_tPutCmd)
 {
@@ -461,10 +413,9 @@ int32_t Analysis_Receive_Put(AnalysisCmd_t *p_tPutCmd)
 }
 
 /**
-  * @brief  This 
-  * @param  file: 
-  * @param  line: 
-  * @retval None
+  * @brief  수신 큐에서 스캔 결과를 꺼낸다. 외부 모듈에서 측정 결과를 읽어갈 때 사용한다.
+  * @param  p_tGetCmd: 꺼낸 결과를 저장할 구조체 포인터
+  * @retval ANALYSIS_SUCCESS(0): 성공, ANALYSIS_SYSTEM_ERR: NULL 입력, ANALYSIS_QUE_EMPTY: 큐 비어 있음
   */
 int32_t Analysis_Receive_Get(AnalysisCmd_t *p_tGetCmd)
 {
@@ -489,10 +440,9 @@ int32_t Analysis_Receive_Get(AnalysisCmd_t *p_tGetCmd)
 }
 
 /**
-  * @brief  This 
-  * @param  file: 
-  * @param  line: 
-  * @retval None
+  * @brief  수신 큐에 대기 중인 결과 개수를 반환한다.
+  * @param  None
+  * @retval 현재 수신 큐에 들어 있는 데이터 수
   */
 int32_t Analysis_ReceiveQue_IsDataCnt(void)
 {
@@ -502,16 +452,4 @@ int32_t Analysis_ReceiveQue_IsDataCnt(void)
 
 
 
-/**
-  * @brief  This 
-  * @param  file: 
-  * @param  line: 
-  * @retval None
-  */
-
-
-
-
-
-
-/************************ (C) COPYRIGHT STMicroelectronics *****END OF FILE****/
+/************************ (C) COPYRIGHT STMicroelectronics *****END OF FILE***/

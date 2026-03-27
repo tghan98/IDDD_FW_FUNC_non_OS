@@ -76,7 +76,7 @@ void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef* hadc)
 //----------------------------------------------------------------------------
 
 /**
-  * @brief   ADC ∏≈¥œ¿˙ √ ±‚»≠ (Ω√Ω∫≈€ Ω√¿€ Ω√ 1»∏ »£√‚) 
+  * @brief   ADC ÔøΩ≈¥ÔøΩÔøΩÔøΩ ÔøΩ ±ÔøΩ»≠ (ÔøΩ√ΩÔøΩÔøΩÔøΩ ÔøΩÔøΩÔøΩÔøΩ ÔøΩÔøΩ 1»∏ »£ÔøΩÔøΩ) 
   * @param  
   * @param   
   * @retval
@@ -91,16 +91,16 @@ void IDDD_ADC_Manager_Init(void)
 }
 
 /**
-  * @brief  ¡ˆ¡§µ» √§≥Œ¿« ADC ∞™¿ª ∆˙∏µ πÊΩƒ¿∏∑Œ ¿–æÓø… 
-  * @param  channel : ¿–æÓø√ √§≥Œ («◊ªÛ ADC_MAN_CH_BAT): 
-  * @param  p_adc_value : ∞·∞˙∏¶ ¿˙¿Â«“ ∆˜¿Œ≈Õ: 
-  * @retval 0: º∫∞¯, ±◊ ø‹: Ω«∆–
+  * @brief  ÔøΩÔøΩÔøΩÔøΩÔøΩÔøΩ √§ÔøΩÔøΩÔøΩÔøΩ ADC ÔøΩÔøΩÔøΩÔøΩ ÔøΩÔøΩÔøΩÔøΩ ÔøΩÔøΩÔøΩÔøΩÔøΩÔøΩÔøΩ ÔøΩ–æÔøΩÔøΩ 
+  * @param  channel : ÔøΩ–æÔøΩÔøΩ √§ÔøΩÔøΩ (ÔøΩ◊ªÔøΩ ADC_MAN_CH_BAT): 
+  * @param  p_adc_value : ÔøΩÔøΩÔøΩÔøΩÔøΩ ÔøΩÔøΩÔøΩÔøΩÔøΩÔøΩ ÔøΩÔøΩÔøΩÔøΩÔøΩÔøΩ: 
+  * @retval 0: ÔøΩÔøΩÔøΩÔøΩ, ÔøΩÔøΩ ÔøΩÔøΩ: ÔøΩÔøΩÔøΩÔøΩ
   */
 int32_t IDDD_ADC_Manager_Start_Polling(void)
 {
   int32_t i32Check = ADC_MAN_SUCCESS;
   
-  //g_eADC_State∞° ADC_STATE_IDLE¿Ã æ∆¥œ∏È ADC_MAN_BUSY ∏Æ≈œ 
+  //g_eADC_StateÔøΩÔøΩ ADC_STATE_IDLEÔøΩÔøΩ ÔøΩ∆¥œ∏ÔøΩ ADC_MAN_BUSY ÔøΩÔøΩÔøΩÔøΩ 
   //__disable_irq();
   if (g_eADC_State != ADC_STATE_IDLE)
   {
@@ -368,7 +368,7 @@ static int32_t IDDD_BAT_ADC_Init(void *p_HAL_Drv)
   ADC_ChannelConfTypeDef sConfig = {0};
   int32_t dwCheck = 0;
   
-  // ADC1 ±‚∫ª º≥¡§
+  // ADC1 Í∏∞Î≥∏ ÏÑ§Ï†ï
   phadc1->Instance = ADC1;
   phadc1->Init.ClockPrescaler = ADC_CLOCK_ASYNC_DIV1;
   phadc1->Init.Resolution = ADC_RESOLUTION_12B;
@@ -380,7 +380,7 @@ static int32_t IDDD_BAT_ADC_Init(void *p_HAL_Drv)
   phadc1->Init.ContinuousConvMode = DISABLE;
   phadc1->Init.NbrOfConversion = 1;
   phadc1->Init.DiscontinuousConvMode = DISABLE;
-  phadc1->Init.ExternalTrigConv = ADC_SOFTWARE_START;  // º“«¡∆Æø˛æÓ ∆Æ∏Æ∞≈
+  phadc1->Init.ExternalTrigConv = ADC_SOFTWARE_START;  // ÏÜåÌîÑÌä∏Ïõ®Ïñ¥ Ìä∏Î¶¨Í±∞
   phadc1->Init.ExternalTrigConvEdge = ADC_EXTERNALTRIGCONVEDGE_NONE;
   phadc1->Init.DMAContinuousRequests = DISABLE;
   phadc1->Init.Overrun = ADC_OVR_DATA_OVERWRITTEN;
@@ -392,7 +392,7 @@ static int32_t IDDD_BAT_ADC_Init(void *p_HAL_Drv)
   dwCheck = HAL_ADC_Init(phadc1);
   if(dwCheck) return dwCheck;
   
-  // √§≥Œ4(PA0) º≥¡§
+  // Ï±ÑÎÑê 4(PA0) ÏÑ§Ï†ï
   sConfig.Channel = ADC_CHANNEL_4;
   sConfig.Rank = ADC_REGULAR_RANK_1;
   sConfig.SamplingTime = ADC_SAMPLINGTIME_COMMON_1;

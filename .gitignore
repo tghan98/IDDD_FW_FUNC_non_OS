@@ -26,3 +26,8 @@ Desktop.ini
 
 # VSCode local settings
 .vscode/
+
+# IAR browse database
+EWARM/**/BrowseInfo/
+EWARM/**/Exe/*.sim
+EWARM/**/.ninja_log

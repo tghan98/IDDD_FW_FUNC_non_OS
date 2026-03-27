@@ -51,13 +51,6 @@ static void * gp_vTimer_HAL_Drv;
   * @param  line: 
   * @retval None
   */
-int32_t IDDD_TRF_Timer_Config(TIM_HandleTypeDef *p_Timer_HAL_Drv, uint32_t dwLED_ON_Time_us, 
-                              uint32_t dwPD_ADC_Scan_Time_us)
-{
-
-}
-
-#if 0
 int32_t IDDD_TRF_Timer_Config(void *p_Timer_HAL_Drv, uint32_t dwLED_ON_Time_us, 
                               uint32_t dwPD_ADC_Scan_Time_us)
 {
@@ -72,7 +65,7 @@ int32_t IDDD_TRF_Timer_Config(void *p_Timer_HAL_Drv, uint32_t dwLED_ON_Time_us,
   if(p_Timer_HAL_Drv == NULL) return IDDD_TRF_SYSTEM_ERR;
   
   gp_vTimer_HAL_Drv = p_Timer_HAL_Drv;
-  p_HAL_Time = p_Timer_HAL_Drv;
+  p_HAL_Time = (TIM_HandleTypeDef *)p_Timer_HAL_Drv;
   
   p_HAL_Time->Instance = TIM3;
   p_HAL_Time->Init.Prescaler = 55;
@@ -116,7 +109,6 @@ int32_t IDDD_TRF_Timer_Config(void *p_Timer_HAL_Drv, uint32_t dwLED_ON_Time_us,
   
   return dwCheck;
 }
-#endif
 
 
 /**
