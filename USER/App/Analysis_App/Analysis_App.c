@@ -33,7 +33,7 @@
 
 #define ANALYSIS_CMD_QUE_SZ             10
 #define ANALYSIS_OVER_SCAN_CNT          6
-#define ANALYSIS_TRASH_DATA_CNT         3 // ������ ������ ���� ����
+#define ANALYSIS_TRASH_DATA_CNT         3 // 앞쪽 이상 데이터 제거 개수
 #define ANALYSIS_APP_ERR                HW_Error_Analysis
 
 
@@ -144,7 +144,7 @@ int32_t Analy_App_Task(void)
     if(dwCheck == ANALYSIS_SUCCESS)
     {
        //ANALYSIS_APP_ERR(1);
-       g_eAnalysisState = ANALY_STATE_SINGLE_SCAN_WAIT; // ��� ���·� ����
+       g_eAnalysisState = ANALY_STATE_SINGLE_SCAN_WAIT; // 완료 확인 상태로 전이
     }
     if(dwCheck != ANALYSIS_BUSY)
     {
@@ -163,7 +163,7 @@ int32_t Analy_App_Task(void)
     if(dwCheck == ANALYSIS_SUCCESS)
     {
       //ANALYSIS_APP_ERR(1);
-      // ���� �� ��� Put �� ���� ����
+      // 완료된 결과를 수신 큐에 저장한다.
       tRunCmd.tCmdType = AnalysisReceiveCmd_Single_Complete;
       tRunCmd.payload.ReceiveData = tReceiveData;
       
@@ -172,12 +172,12 @@ int32_t Analy_App_Task(void)
     }
     else if(dwCheck != ANALYSIS_BUSY)
     {
-      // ���� ó��
+      // 에러 발생 시 상태를 초기 대기 상태로 되돌린다.
       ANALYSIS_APP_ERR(dwCheck);
       g_eAnalysisState = ANALY_STATE_CMD_WAIT;
     }
     
-    // ANALYSIS_BUSY �����̸� ���� Task �ֱ⿡�� �ٽ� üũ
+    // ANALYSIS_BUSY 이면 다음 Task 주기에서 다시 확인한다.
     
     break;
     
@@ -260,30 +260,65 @@ static int32_t AnalySis_Single_Scan_CheckComplete(Analysis_RunCmd_ResourcesData_
   int32_t dwCheck = ANALYSIS_BUSY;
   uint32_t dwCnt;
   
+  // ======================================
+  // [1단계] DMA 변환 완료 여부 확인 (Driver)
+  // ======================================
   dwCheck = IDDD_ADC_Manager_Check_DMA_Complete();
+  
   if(dwCheck == ADC_MAN_SUCCESS)
   {
+    // ======================================
+    // [2단계] PWM 정지 (Driver)
+    // ======================================
     IDDD_TRF_PWM_Stop();
+    
+    // ======================================
+    // [3단계] LED 채널 OFF (Driver)
+    // ======================================
     IDDD_LED_Channel_Select(OPT_LED_CH_OFF);
+    
+    // ======================================
+    // [4단계] ADC 입력 복원 (Driver)
+    // 측정 완료 후 ADC 입력을 기본 채널로 복원
+    // ======================================
     IDDD_PD_ADC_Channel_Select(OPT_PD_ADC_CH_REG);
- 
+    
+    // ======================================
+    // [5단계] 메타데이터 저장 (App 계층)
+    // ======================================
+    // [5-1] 측정한 센서 채널 정보 저장
     p_ReceiveData->dwOPT_CH = p_ResourcesData->dwOPT_CH;
-    p_ReceiveData->dwDataCnt = p_ResourcesData->wScanCnt; // ���� ��ȿ ������ ����
     
-    qsort(g_analysis_scan_data_buf, (p_ResourcesData->wScanCnt + ANALYSIS_OVER_SCAN_CNT),
-          sizeof(uint32_t), compare);
+    // [5-2] 유효 데이터 개수 저장
+    p_ReceiveData->dwDataCnt = p_ResourcesData->wScanCnt;
     
-    for(dwCnt = 0; dwCnt < p_ReceiveData->dwDataCnt ; dwCnt++)
+    // ======================================
+    // [6단계] 데이터 정렬 (App 계층)
+    // 오버샘플 포함 전체 버퍼를 오름차순으로 정렬
+    // ======================================
+    qsort(g_analysis_scan_data_buf, 
+          (p_ResourcesData->wScanCnt + ANALYSIS_OVER_SCAN_CNT),
+          sizeof(uint32_t), 
+          compare);
+    
+    // ======================================
+    // [7단계] 유효 데이터 복사 (App 계층)
+    // 앞쪽 이상값(TRASH_DATA_CNT=3개) 건너뛰고
+    // 유효한 데이터만 결과 버퍼에 복사
+    // ======================================
+    for(dwCnt = 0; dwCnt < p_ReceiveData->dwDataCnt; dwCnt++)
     {
-      // �̻�ġ�� ������ �����͸� ���� (��: 3�� ����)
       p_ReceiveData->dwScanDataBuf[dwCnt] = g_analysis_scan_data_buf[dwCnt + ANALYSIS_TRASH_DATA_CNT];
     }
     
+    // 완료 상태
     dwCheck = ANALYSIS_SUCCESS;
   }
-  else if (dwCheck == ADC_MAN_NOT_READY) // ���� ���� ���� ���
+  else if (dwCheck == ADC_MAN_NOT_READY)
   {
-    // ANALYSIS_BUSY�� ��ȯ�Ͽ� ��� ���¸� �����մϴ�.
+    // ======================================
+    // 아직 변환 진행 중 → 다음 주기에서 재확인
+    // ======================================
     dwCheck = ANALYSIS_BUSY;
   }
   
